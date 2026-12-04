@@ -1695,6 +1695,8 @@ class Uygulama:
         menu.add_command(label="E-Mükellef Authenticator anahtarı…", command=self._emk_totp)
         menu.add_command(label="E-Mükellef oturumunu kapat (çıkış)", command=self._emk_cikis,
                          state="normal" if self.emk is True else "disabled")
+        menu.add_checkbutton(label="Luca yazma izni (Claude: fiş girme/düzeltme)", command=self._luca_yazma_degistir,
+                             variable=self._luca_yazma_degiskeni())
         menu.add_separator()
         menu.add_command(label="Kayıt klasörünü aç", command=lambda: self._ac(self.kok_yolu),
                          state="normal" if self._kok_var() else "disabled")
@@ -1728,6 +1730,23 @@ class Uygulama:
             return
         TotpPenceresi(self.kok, GirisPenceresi._totp_adi(kul), f"E-Mükellef {eposta_maske(kul)}", hizmet="E-Mükellef",
                       aranan=("mükellef", "mukellef"))
+
+    def _luca_yazma_degiskeni(self):
+        if not hasattr(self, "luca_yazma_v"):
+            self.luca_yazma_v = tk.BooleanVar(value=bool(self.ayarlar.get("luca_yazma")))
+        self.luca_yazma_v.set(bool(self.ayarlar.get("luca_yazma")))
+        return self.luca_yazma_v
+
+    def _luca_yazma_degistir(self):
+        acik = bool(self.luca_yazma_v.get())
+        try:
+            self.ayarlar = ayar.ayar_yaz(luca_yazma=acik or None)
+        except (RuntimeError, OSError) as e:
+            self.luca_yazma_v.set(not acik)
+            self._yaz(f"UYARI: ayar kaydedilemedi ({e})")
+            return
+        self._yaz("Luca yazma izni AÇILDI: Claude komut.py ile Luca'da fiş girebilir/düzeltebilir." if acik
+                  else "Luca yazma izni kapatıldı: Claude Luca'da yalnız okuyabilir.")
 
     def _adres_degistir(self):
         """E-Mükellef adresini (ofisi) değiştirir. Adres çalışırken değişmez: ayar yazılır ve program kapanır.
@@ -3325,6 +3344,37 @@ class Uygulama:
                       + (" + aktarılanları indir" if indir else ""))
             self._aktar_gonder({"tarih_bas": f"{bas:%d.%m.%Y}", "tarih_bit": f"{bit:%d.%m.%Y}", "sgk": istek.get("sgk", True) is not False,
                                 "yalniz_listele": not yukle}, indir=indir, komut=True)
+        elif tur == "luca":                         # Claude'un Luca işi (luca_islem.py): programın Luca oturumunda
+            if self.luca is not True:
+                return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile giriş yapmalı")
+            islem = istek.get("islem")
+            if islem not in ("durum", "ekran", "js", "betik"):
+                return reddet("bilinmeyen Luca işlemi")
+            if istek.get("yazma") is True and not ayar.ayarlari_oku().get("luca_yazma"):
+                return reddet("Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')")
+            is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
+                                             "diyalog", "aciklama")}
+            is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
+            etiket, donem = "Luca'da açık firma", ""
+            if islem != "durum":
+                f = istek.get("firma")
+                adaylar = [x for x in self.tum if isinstance(f, int) and not isinstance(f, bool) and x["id"] == f]
+                if len(adaylar) != 1:
+                    return reddet("firma bulunamadı")
+                firma = adaylar[0]
+                if not firma.get("luca"):
+                    return reddet("bu firma için Luca firması tanımlı değil (kullanıcı programda Luca sorgusuyla bir kez Başlat'a basarak tanımlar)")
+                ay, yil = istek.get("ay"), istek.get("yil")
+                if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
+                    return reddet("dönem geçersiz")
+                is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil})
+                etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
+            self.komut = {"id": kid, "durum": "calisiyor", "tur": "luca", "firma": etiket, "donem": donem, "islem": islem,
+                          "yazma": is_["yazma"], "baslangic": simdi}
+            self._yaz(f"Komut alındı (komut.py): Luca {islem}{' (YAZMA)' if is_['yazma'] else ''} — {etiket} {donem}"
+                      + (f" — {str(istek.get('aciklama'))[:120]}" if istek.get("aciklama") else ""))
+            self.isci.gonder("luca_islem", istek=is_)
+            self.komut_sira = getattr(self.isci, "sira", None)
         else:
             return reddet(f"bilinmeyen komut türü: {str(tur)[:30]}")
         self._durum_dosyasi_yaz(zorla=True)
@@ -3747,6 +3797,10 @@ class Uygulama:
                 self.onceki = veri
                 self._onceki_goster()
                 self._durumlari_ciz()
+        elif tur == "luca_islem_sonuc":
+            if self.komut and self.komut.get("id") == veri.get("id") and self.komut.get("durum") == "calisiyor":
+                o = veri.get("ozet") or {}
+                self._komut_kapat("bitti" if o.get("durum") == "bitti" else "hata", o.get("hata"), luca=o)
         elif tur == "gorev_bitti" and self.toplu and veri.get("sira") == self.toplu.get("gorev_sira"):
             if self.beyan_kosu:
                 self._beyan_bitti()

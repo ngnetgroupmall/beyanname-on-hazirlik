@@ -1,0 +1,373 @@
+Muhasebe  ->  
+Hesap Planı İşlemleri  ->  
+Hesap Planı Listesi  ->  listHesapPlaniFrame.do
+Fişlerde Hesap Kodu Değişikliği  ->  listFisliHesaplarAction.do
+Hesap Planı Aktar  ->  hesapPlaniAktarimAction.do
+Hesap Planı Cari Tanımlama  ->  listHesapPlaniBaBs.do
+Toplu Hesap Planı Silme  ->  hesapPlaniDeleteListAction.do
+Ters Bakiyeli Hesapları Listeleme ve Düzeltme İşlemleri  ->  listTersBakiyeHPAction.do
+Hesap Planı İngilizce Tanımlama  ->  listHesapPlaniIngAction.do
+Cari Bilgi Doğrulama  ->  cariBilgiDogrulamaAction.do
+Cari Adres Sorgulama  ->  cariAdresSorgulamaAction.do
+Fiş İşlemleri  ->  
+Fiş Girişi  ->  addFis.do
+Fiş Listesi  ->  getFisParametreJSPAction.do
+Fiş Açıklama Girişi  ->  selectFisAciklamaSAction.do
+Fiş Sıralama Tipi  ->  selectFisSiralama.do
+Hızlı Fiş Tanımı  ->  getFissihListAction.do
+Fiş Kod Girişi  ->  listFisKod.do
+Masraf Merkezleri  ->  listMasrafMerkezleriKodAction.do
+Fiş Arama  ->  detayliFisAramaParameterAction.do
+Excel Veri Aktarımı  ->  listFisAktarimAction.do
+Kur Değerleme Fişi İşlemleri  ->  listKurFarkiFisAction.do
+Fatura Aktarım  ->  javascript:open_popup('editCsvAktarim.do', 'fatura_aktarim')
+Toplu Belge Türü ve Ödeme Yöntemi Düzenleme  ->  belgeTuruDuzenlemePopupAction.do
+LucaNetOne  ->  
+Faturalar  ->  
+Satış Faturaları  ->  satisFaturalari.do
+Alış Faturaları  ->  alisFaturalari.do
+Banka İşlemleri  ->  bankaHareketleri.do
+Kasa İşlemleri  ->  kasaHareketleri.do
+Cari Kart Hesap Eşleştirme  ->  cariHesapEslestirme.do
+Stok Kart Hesap Eşleştirme  ->  stokHesapEslestirme.do
+Elektronik Defter İşlemleri  ->  
+E-Defter ve İç Kontrol  ->  editDenetimPopup.do
+E-Defter Bilgilerim  ->  eDefterBilgilerim.do
+E-Defter Oluşturma ve İmzalama İşlemleri  ->  javascript:open_popup('eDefterNetteArsivIsteDefterimAction.do', 'eDefter_nette_arsiv_iste_defterim', null, null, true)
+E-Envanter İşlemleri  ->  eEnvanterIslemleri.do
+Banka İşlemleri  ->  
+Banka Aktarımı (Excel)  ->  listBankaEkstreAction.do
+Banka Aktarımı (PDF)  ->  bankaEntPdfAction.do
+Banka Entegrasyon  ->  listBankaHesapEntAction.do
+Banka Servisleri  ->  
+Banka Hareketleri  ->  bankaOnlineTransactionsAction.do
+Kredi Kartı Hareketleri  ->  bankaKrediKartiAction.do?method=show
+Stok İşlemleri  ->  
+Toplu Stok İşlemleri  ->  stokAramaAction.do
+Stok Girişi  ->  addStokKart.do
+Stok Listesi  ->  listStokKartParametre.do
+Stok Türü Tanımları  ->  listStokTur.do
+Stok Özel Kod Tanımları  ->  listStokKod.do
+Stok Hareketleri Düzenleme  ->  stokHareketDuzenleAction.do
+Envanter İşlemleri  ->  listMuhasebeYeniEnvanterAction.do
+Envanter Yansıtma İşlemleri  ->  listMuhasebeYeniEnvanterYansitmaAction.do
+Sabit Kıymet İşlemleri  ->  
+Sabit Kıymet Girişi  ->  editSKMuhasebeGenel.do
+Sabit Kıymet Listesi  ->  listYSKParametre.do?kaynak=muhasebe
+Amortisman Hesaplama  ->  SKMuhasebeAmortismanSec.do
+Dönem/Cari Sıfırlama  ->  SKMuhasebeDonemCariSifirla.do
+Sabit Kıymet Aktarım  ->  sabitKiymetAktarimAction.do
+Mali Tablolar  ->  
+Bilanço  ->  
+Bilanço - Geçmiş Yıl Bilgileri  ->  selectBilancoAction.do
+Bilanço İşlemleri  ->  bilancoAl.do
+Dipnotlar  ->  dipnotAction.do?beyanSekli=Bilanco
+Gelir Tablosu  ->  
+Gelir Tablosu - Geçmiş Yıl Bilgileri  ->  selectGelirTablosuAction.do
+Gelir Tablosu İşlemleri  ->  gelirTablosuAl.do
+Dipnotlar  ->  dipnotAction.do?beyanSekli=Gelir
+Ek Mali Tablolar  ->  
+Fon Akım Tablosu  ->  tabloHazirla.do
+Satışların Maliyeti Tablosu  ->  satilanTabloHazirla.do
+Kar - Zarar Tablosu  ->  karZararTabloHazirla.do
+Nakit Akım Tablosu  ->  nakitAkimTabloHazirla.do
+Yansıtma İşlemleri  ->  
+Maliyet Hesap Tanımları  ->  getYansitmaHesapTanimAction.do
+Maliyet Hesap Fiş Girişi  ->  getYansitmaFisGirisAction.do
+Maliyet Yöntem Tanımları  ->  getMaliyetYontemTanim.do
+Sonuç Hesap Tanımları  ->  getYansitmaSonucHesapTanimAction.do
+Sonuç Hesapları Fiş Girişi  ->  getYansitmaSonucFisGirisAction.do
+Yansıtma Tanım Aktarım  ->  yansitmaTanimAktarimAction.do
+Geçici Vergi, Gelir Tablosu ve Yansıtma İşlemleri  ->  javascript:open_popup('editYansitmaIslemleriAction.do?tip=jsp', 'yansitma_tip_jsp')
+Toplu Yansıtma Fiş İşlemleri  ->  topluYansitmaFisIslemleriAction.do
+Muhasebe/Personel Entegrasyonu  ->  
+Entegrasyon Hesap Tanımları  ->  mpeTanim.do
+Entegrasyon Fiş Girişi  ->  mpeFisler.do
+Serbest Meslek Makbuzu  ->  
+SMM Hesap Tanımları  ->  smmHesapTanim.do
+E-Arşiv Faturaları Sorgulama  ->  ivdEarsivAction.do
+Yeniden Değerleme/Enflasyon Düz.  ->  
+Yeniden Değerleme (Geçici 32)  ->  sabitKiymetYenidenDegerleme.do?degerlemeTur=1
+Yeniden Değerleme (Mükerrer 298 Ç)  ->  sabitKiymetYenidenDegerleme.do?degerlemeTur=2
+Enflasyon Düzeltmesi  ->  
+Enflasyon Düzeltmesi (Mizan)  ->  enfMuhHesapPlani.do
+Yapılmış Düzeltmeler (Mizan)  ->  enfMuhList.do
+Sabit Kıymet Enflasyon Düzeltmesi İşlemler  ->  
+Sabit Kıymet Enflasyon Düzeltmesi Hesap Girişi  ->  listYSKParametre.do?kaynak=muhasebe&skTopluEnfDuzHesapGiris=1
+Sabit Kıymet Enflasyon Düzeltmesi  ->  listYSKParametre.do?kaynak=muhasebe&skTopluEnfDuzHesapGiris=2
+Yapılmış Düzeltmeler  ->  sabitKiymetEnfMuhList.do?sayfaNo=1
+Sonuç İşlemleri  ->  enfDuzKapatilacakHesapListesi.do?tur=2
+Yıllara Sair İnşaat Sonuç İşlemleri  ->  enfDuzKapatilacakHesapListesi.do?tur=3
+VUK 176 Nolu Sirküler Fark Hesaplama  ->  listSirkulerFarkHesap.do
+Hesaplama Araçları  ->  
+Vade Farkı Ayrıştırması  ->  rofmHesaplama.do
+Finans/İstatistik  ->  
+Kredi Ödeme Planı  ->  
+Kredi  ->  listKrediDetayAction.do
+Kredi Listesi  ->  listKrediAction.do
+Aylık Fiş Listesi  ->  listKrediAylikFisAction.do
+Adatlandırma  ->  listAdatAction.do
+Finans Hesaplamalar/TFRS Değr. Ölç.  ->  tahminAction.do
+Reeskont Hesaplama  ->  reeskontAction.do
+Basit İskonto Hesaplama  ->  basitIskontoAction.do
+Karşıt İnceleme  ->  listKarsitInceleme.do
+Beyannameler  ->  
+Muhtasar ve Prim Hizmet  ->  
+Muhtasar Kart Girişi  ->  getMuhtasarEdit.do
+Muhtasar Kart Listesi  ->  getMuhtasarList.do
+Muhtasar Kayıt Listesi  ->  beyannameKontrolAction.do?b=muhtasar
+KDV  ->  beyannameKontrolAction.do?b=kdv
+KDV 2  ->  beyannameKontrolAction.do?b=kdv2
+KDV 4  ->  kdv4Beyanname.do
+Geçici Vergi  ->  beyannameKontrolAction.do?b=gecici
+Gelir/Kurumlar  ->  beyannameKontrolAction.do?b=gelirKurumlar
+FormBa  ->  beyannameKontrolAction.do?b=formBa
+FormBs  ->  beyannameKontrolAction.do?b=formBs
+Kesin Mizan  ->  beyannameKontrolAction.do?b=kesinMizan
+Poşet  ->  posetBeyanname.do
+Turizm  ->  turizmBeyanname.do
+Damga Vergisi  ->  damgaVergisiBeyanname.do
+Toplu Beyanname  ->  beyannameKontrolAction.do?b=topluBeyan
+GİB Beyanname Takip  ->  javascript:open_popup('gibBeyannameTakip.do', 'gib_beyanname_takip')
+TÜİK Soru Kağıtları  ->  
+2016 - Sanayi ve Hizmet İş İstatistikleri  ->  tuikIstatistik.do
+Akıllı Entegrasyon Noktası  ->  
+Akıllı Ent. Toplu Sorgulama  ->  
+Alış / Satış İade Faturaları  ->  gib530.do?tur=ortak_fatura_alis
+Satış / Alış İade Faturaları  ->  gib530.do?tur=ortak_fatura_satis
+TÜRMOB e-Belge  ->  
+TÜRMOB Ent. Satış Faturaları  ->  gib530.do?tur=turmob_satis
+TÜRMOB Ent. Alış Faturaları  ->  gib530.do?tur=turmob_alis
+TÜRMOB e-Müstahsil Makbuzu  ->  gib530.do?tur=turmob_mustahsil_makbuzu
+LucaNet Kobi Ticari Yazılım  ->  
+LucaNet Muhasebeleşme İşlemleri  ->  getTicariHareketParameterAction.do
+Luca Ön Muhasebe Entegrasyon  ->  gib530.do?tur=efix
+İşnet NetteFatura  ->  
+BelgeApp Fatura  ->  gib530.do?tur=belge_app
+İşnet Ent. Satış Faturaları  ->  gib530.do?tur=isnet_satis
+İşnet Ent. Alış Faturaları  ->  gib530.do?tur=isnet_alis
+GİB e-Belge  ->  
+GİB 5000/30000  ->  gib530.do
+e-Arşiv Satış Faturaları  ->  gib530.do?tur=gib_ebelge_satis
+e-Arşiv Alış Faturaları  ->  gib530.do?tur=gib_ebelge_alis
+UTTS Akaryakıt Giderleri  ->  gib530.do?tur=utts
+e-Fatura Alış Faturaları  ->  gib530.do?tur=gib_efatura_alis
+e-Fatura Satış Faturaları  ->  gib530.do?tur=gib_efatura_satis
+GİB e-SMM Satış  ->  gib530.do?tur=gib_esmm_satis
+GİB e-SMM Alış  ->  gib530.do?tur=gib_esmm_alis
+NetteCap  ->  
+NetteCap Gelir Kayıtları  ->  gib530.do?tur=nettecap_gelir
+NetteCap Gider Kayıtları  ->  gib530.do?tur=nettecap_gider
+QR Fatura  ->  
+QR İle Yüklenmiş Satış Faturaları  ->  gib530.do?tur=qr_satis
+QR İle Yüklenmiş Alış Faturaları  ->  gib530.do?tur=qr_alis
+TreeWin e-Belge  ->  
+TreeWin Satış Faturaları  ->  gib530.do?tur=treewin
+Ödemeler & Tahsilatlar  ->  
+Ödemeler  ->  
+Vergi Ödemeleri  ->  listTahsilat.do
+Diğer Vergi Türleri Tanımları  ->  manuelListTahsilat.do
+Tahakkuk Muhasebe Hesap Tanımları  ->  hesapTanimiTahsilat.do
+Mali Analiz - Genel Kurul Evrakları  ->  raporFaaliyet.do
+Raporlar  ->  
+Genel Raporlar  ->  
+Hesap Planı Listesi  ->  raporMuhasebeHesapKarti.do
+Detay Fiş Listesi  ->  raporFisDokumu.do
+Özet Fiş Listesi  ->  raporFis.do
+Mizan  ->  raporMizanHazirla.do
+Hesap Özeti  ->  raporGMHesapOzeti.do
+Miktar Raporu  ->  
+Özet Miktar Raporu  ->  raporOzetMiktar.do
+Detay Miktar Raporu  ->  raporDetayMiktar.do
+Vergi Dairesi İnceleme  ->  
+İndirimler  ->  vergiDenetimiIndirimListesiAction.do?tipi=borc
+Hesaplamalar  ->  vergiDenetimiIndirimListesiAction.do?tipi=alacak
+KDV İade Listesi  ->  kdvIadeRaporForwardAction.do
+Karşıt İnceleme Yrd.Raporlar  ->  
+Defter Bilgileri Raporu  ->  defterBilgileriRaporAction.do
+Defterler  ->  
+Nokta Vuruşlu Yazıcılar(Hızlı Baskı)  ->  
+Muavin Defter  ->  raporMuavinKarakter.do
+Yevmiye Defteri  ->  raporYevmiyeKarakter.do
+Defteri Kebir  ->  raporKebirKarakter.do
+Tüm Yazıcılar  ->  
+Muavin Defter  ->  raporMizanDetayHazirla.do
+Yevmiye Defteri  ->  raporYevmiye.do
+Defteri Kebir  ->  raporKebir.do
+Envanter Defteri  ->  raporEnvanterDefterAction.do
+Kasa Defteri  ->  raporKasaDefteriAction.do
+Sabit Kıymet Raporları  ->  
+Sabit Kıymet Listesi  ->  yeniSabitKiymetListesiRapor.do
+Amortisman Listesi  ->  yeniAmortismanListesiRapor.do
+Dönem Amortisman Listesi  ->  raporYeniSKCariAction.do
+Miktarlı Tutarlı Raporlar  ->  raporMiktarTutar.do
+Stok Raporlari  ->  
+Alım Faturaları Dökümü  ->  raporStokAlisSatisDokumuAction.do?tipi=1
+Satış Faturaları Dökümü  ->  raporStokAlisSatisDokumuAction.do?tipi=2
+Stok Değer Raporu  ->  raporStokDegerAction.do
+Stok Durum Raporu  ->  raporStokDurumAction.do
+Sektörel Raporlar  ->  
+ARGE - Muafiyet Raporları  ->  argeMuafiyetRaporu.do
+Personel  ->  
+İşyeri İşlemleri  ->  
+İşyeri Kartı Girişi  ->  addIsyeri.do
+İşyeri Listesi  ->  listIsyeriAction.do
+Personel İşlemleri  ->  
+Personel Kartı Girişi  ->  addPersonelControlAction.do
+Personel Listesi  ->  listPersonelAction.do
+Personel Arama  ->  personelAramaMenu.do
+Personel Ücret Bilgileri  ->  topluPersonel.do
+Toplu Personel Çıkışı  ->  topluCikisListesi.do
+Toplu Kanun No Değiştirme  ->  topluPersonelKanunNoDegistirAction.do
+Personel Rapor  ->  listPersonelGenelSecAction.do
+Aynı Dönem AGİ Bilgileri Aktarma  ->  agiDigerIsyeriAction.do
+Banka İşlemleri  ->  
+Banka Şube Tanımlama  ->  listBankaSube.do
+Banka Ödemeleri  ->  maasDokum.do
+Kazanç/Kesinti İşlemleri  ->  
+Kazançlar  ->  listNormalKazancAction.do
+Ek Kazançlar  ->  listDigerKazancAction.do
+Kesintiler  ->  listKesintiAction.do
+Yemek Kazancı  ->  yemekKazancAction.do
+Yol Kazancı  ->  yolKazancAction.do
+Bordro İşlemleri  ->  listBolumBordro.do
+Takvimli Puantaj İşlemleri  ->  topluPuantajAction.do
+Toplu Kıdem/İhbar İşlemleri  ->  listTopluKidemIhbar.do
+Bordro Açıklamaları  ->  selectBordroAciklama.do
+Personel Aktarma  ->  
+İş Yerinden İş Yerine  ->  isyeri2IsyeriListesi.do
+Şirketten Şirkete  ->  sirket2SirketListesi.do
+Personel Excel Aktarma  ->  excelTransfer.do
+Personel Yakını Excel Aktarma  ->  excelPersonelYakiniAktarma.do
+Personel KEP Adresleri  ->  listKepAdresi.do
+E-SGK İşlemleri  ->  
+E-Bildirge Şifre Dosyası Oluşturma  ->  editEBildirgeGirisDosyaAction.do
+E-Bildirge Gönderme  ->  eBildirgeTopluGonderimAction.do?ISLEM=1
+Tahakkuk ve Hizmet Listesi Görüntüleme  ->  eBildirgeTopluGonderimAction.do?ISLEM=2
+İşe Giriş ve İşten Çıkış Bildirimi Gönderimi  ->  listPersonelGirisCikisAction.do?ISLEM=1
+Raporlu Personel İşlemleri  ->  raporluPersonelIslemleriAction.do
+E-Bildirge Hizmet Listesi Sorgulama  ->  hizmetListesiSorgulamaAction.do
+E-Bildirge Personel İşlemleri  ->  ebildirgePersonelIslemleriAction.do
+İşbaşı Eğitim Teşvik Yönetimi  ->  yersizTesvikAction.do
+Online Banka Maaş Yönetimi  ->  listBankaMaasEnt.do
+İŞKUR - Kısa Çalışma Ödeneği  ->  iskurKisaCalismaAction.do
+Raporlar  ->  
+Genel Raporlar  ->  
+Personel Listesi  ->  raporPersonelListeAction.do
+Personel Gelir Vergisi Listesi  ->  raporPersonelMatrahListeAction.do
+Personel Sicil Listesi  ->  raporPersonelSicilAction.do
+Bordro Dökümü  ->  raporPersonelSonucAction.do
+Ücret Hesap Pusulası Dökümü  ->  raporPersonelBordroAction.do?bordroAciklama=1
+Aylık Bordro İcmal Raporu  ->  raporPersonelIcmalAction.do?type=bolumsuz
+Eksik Gün Bildirim Formu  ->  raporPersonelEksikGunBildirimAction.do?type=bolumsuz
+Aylık Prim ve Hizmet Belgesi  ->  raporPersonelAPHBildirgesiAction.do?type=bolumsuz
+Vergi İndirimine Ait Bordro  ->  raporOGIAction.do
+Maaş Özet Raporu  ->  raporMaasOzet.do
+Personel Bordro Yıllık Özet Raporu  ->  raporPersonelBordroYillikOzetRaporu.do
+ARGE / ARGE Dışı Bordro Hesap Raporu  ->  raporArgeArgeDisiBordroHesap.do
+İşKur Raporları  ->  
+Aylık İşgücü Çizelgesi  ->  raporPersonelAICAction.do?type=bolumsuz
+İşyeri Bilgi Formu  ->  raporIsyeriBilgiSecAction.do?type=bolumsuz
+Bölge Çalışma Raporları  ->  
+İşçi Bildirim Listesi  ->  raporIsciBildirim.do?R=giris&type=bolumsuz
+İşçi Çıkış Bildirim Listesi  ->  raporIsciCikisBildirim.do?R=cikis&type=bolumsuz
+İnsan Kaynakları Raporları  ->  
+Personel Bordro Bilgi Raporu  ->  raporPersonelBordroBilgi.do
+Personel Yıllık İzin Raporu  ->  raporPersonelYillikIzin.do
+Personel Kişisel Bilgi Raporu  ->  raporPersonelKisiselBilgi.do
+Personel İşe Alım Raporu  ->  raporPersonelIseAlim.do
+Personel İcra Kesinti Listesi Raporu  ->  raporPersonelIcraKesinti.do
+Personel İcra Ödeme Listesi Raporu  ->  raporPersonelIcraOdeme.do
+Bes İşlemleri  ->  
+BES Sözleşmeler  ->  besSozlesmelerluca.do
+BES Personel İşlemleri  ->  besPersonelIslemleriluca.do
+Akıllı Entegrasyon Noktası  ->  
+Metropol Yemek Çeki  ->  metropolKartAction.do
+İnsan Kaynakları Puantaj  ->  insanKaynaklariPuantaj.do
+İnsan Kaynakları İzin  ->  insanKaynaklariIzin.do
+Denetim/Analiz  ->  
+Denetim  ->  
+Muhasebe Denetimi  ->  muhasebeDenetimi.do
+Mizan-Vergi Denetimi  ->  mizanVergiDenetimi.do
+Analiz  ->  
+Muavin-İstatistik Analizi  ->  muavinDenetim.do
+Mali-Finansal Analiz  ->  maliAnaliz.do
+Vergi Denetim Kontrol Kılavuzu  ->  denetimKontrolKilavuzu.do
+Makine Öğrenmesi Araçları  ->  
+İstatistiksel Öngürü Sistemi  ->  istatistikselOngoruSistemi.do
+Hesap Düzenleme İşlemleri  ->  
+Bakiye Kapatma (Mizan)  ->  denetimBakiyeKapatma.do
+Ters Bakiye Kapatma (Mizan)  ->  denetimHesapKapatma.do
+Ters Bakiye Düzeltme (Muavin)  ->  denetimTersBakiyeDuzeltme.do
+Hesaplama Analiz  ->  
+Arge Harcamaları  ->  argeHarcamalari.do?durum=0
+Yapılmakta Olan Yatırımlar  ->  yoYatirimlar.do?durum=0
+Dönem Ayırıcı İşlemler  ->  donemselGiderler.do?durum=0
+Dönemsel Toplu Fiş İşlemleri  ->  donemselTopluFisIslemleri.do
+Yıllara Sair İnşaat  ->  yillaraSairInsaat.do?durum=0
+Asgari İşçilik Hesaplamaları  ->  asgariIscilikListele.do
+Müşteri  ->  
+Müşteri Bilgileri  ->  menuSelectSirketAction.do
+Adres Bilgileri  ->  menuSelectSirketAdresAction.do
+İletişim Bilgileri  ->  menuSelectSirketIletisimAction.do
+Dönem İşlemleri  ->  
+Dönem Listesi  ->  menuListDonemAction.do
+Kontak İşlemleri  ->  
+Kontak Girişi  ->  menuAddSirketKontak.do
+Kontak Listesi  ->  menuListSirketKontakAction.do
+Kişisel  ->  
+Parola Değiştir  ->  parolaGunle.do
+Duyuru Ara  ->  duyuruAra.do
+Hızlı Erişim  ->  kisayolAction.do
+Döviz Kurları  ->  dovizKurlari.do
+Yardımcı Programlar  ->  offlineDownload.do
+Kişisel Verilerin Korunması  ->  kisiselVerilerinKorunmasi.do
+Yönetici  ->  
+Müşteri İşlemleri  ->  
+Müşteri Girişi  ->  addSirket.do
+Müşteri Listesi  ->  listSirketAction.do
+Lisans Seçimi  ->  javascript:open_popup('lisansSecimi.do','lisans', 800, 600)
+Lisans Takibi  ->  lisansTakip.do
+Kullanıcı İşlemleri  ->  
+Kullanıcı Girişi  ->  addKullanici.do
+Kullanıcı Listesi  ->  listKullaniciAction.do
+Yetki Tanımlama  ->  editYetkiAction.do
+Toplu Yetki  ->  listTopluYetkiAction.do
+Bakım  ->  
+Fiş Geri Dönme  ->  getSilinenFisParametreAction.do
+Müşteri Geri Dönme-Kalıcı Silme  ->  listSirketGeriDonmeAction.do
+Dönem Geri Dönme-Kalıcı Silme  ->  listDonemGeriDonmeAction.do
+Diğer İşlemler  ->  
+SM/SMMM Bilgileri  ->  selectSMAction.do
+Fiş Hareketleri  ->  getFisLogList.do
+Bordro Hareketleri  ->  getBordroLogList.do
+Fiş Açıklama Girişi  ->  selectFisAciklamaMAction.do
+Dönem Aktar  ->  selectDonemSonuAktarAction.do
+Noter Kağıdı  ->  defterDokum.do
+Müşteri E-Posta Bilgileri  ->  sirketEPosta.do
+Kullanıcı Girişleri  ->  listKullaniciLogAction.do
+E-Defter Yardımcısı  ->  editEdefterDenetimAction.do
+Toplu Dönem Açma  ->  listTopluDonemAcmaAction.do
+Toplu Dönem Aktarma  ->  listTopluDonemAktarmaAction.do
+E-Posta Hesapları  ->  listEPostaHesapAction.do
+KEP Hesapları  ->  listKepHesapAction.do
+E-Gelir İdaresi İşlemleri  ->  
+e-Beyanname  ->  gelirIdaresiDonemIslemleriAction.do?gelirIdaresiAc=1
+Mükellef Bildirimi  ->  beyannameGibAction.do
+Beyanname Takip  ->  beyannameTakip.do
+GIB den Oto.Firma/Donem Açma İşl.  ->  gelirIdaresiDonemIslemleriAction.do
+Luca Üyelik İşlemleri  ->  javascript:open_popup('https://uyelik.luca.com.tr/', '_blank')
+Kontrol İşlemler  ->  
+Beyanname Kontrol  ->  beyannameListeleKontrolAction.do
+E Defter Kontrol  ->  edefterKontrol.do
+Veri Aktarımı  ->  
+Şirketler Arası Hesap Planı Aktarma  ->  selectSirketDonemAction.do
+Firmalar Arası Fiş Aktarımı  ->  firmaArasiFisAktarimAction.do
+Firmalar Arası Sabit Kıymet Aktarımı  ->  firmaArasiSabitKiymetAktarimAction.do
+  ->  
+HIZLI ERİŞİM  ->  
+  ->  javascript:fgeri()
+  ->  javascript:fileri()
+  ->  javascript:fyenile()
+  ->  javascript:fmaximize()
+  ->  javascript:fkapat()

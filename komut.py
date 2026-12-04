@@ -20,6 +20,13 @@ Kullanım (python -X utf8 komut.py ...):
                                          Mükelleflere gönderim (mail/SMS) hiçbir durumda yapılmaz.
   ozetler --firma <...> --ay 10 --yil 2026    dönemin Kontrol Özeti dosyaları (hangisi tam, hangisi kısmi)
   gunluk [satır]                         program günlüğünün son satırları
+  luca durum [--ekran]                   Luca'da açık firma/dönem, pencereler ve çerçeveler (firma seçmez)
+  luca ekran|js|betik --firma <..> --ay 11 --yil 2026 --aciklama "<amaç>" [...]
+                                         programın Luca oturumunda iş (ayrı Chrome yok; bkz. luca_islem.py):
+                                         ekran [--ac "sayfa.do?.."] [--cerceve frm3]   ekran görüntüsü + çerçeve listesi
+                                         js --kod "<ifade/işlev>" | --kod-dosya x.js [--cerceve frm3>#0] [--sayfa 1] [--param '{..}']
+                                         betik --dosya scripts/luca_betik/<ad>.py [--param '{..}']   calistir(b) işlevi
+                                         --yazma: Luca'ya yazar (programda 'Luca yazma izni' açık olmalı); --diyalog kabul
 
 Haberleşme: %LOCALAPPDATA%\\KdvOnHazirlik\\komut\\istek.json (bu araç yazar) ve durum.json (program yazar).
 """
@@ -193,6 +200,30 @@ def _sonuc_yaz(k):
             yaz("    • " + str(s_)[:200])
         for s_ in (x.get("yuklenen") or [])[:60]:
             yaz("    ✓ " + str(s_)[:220])
+    x = k.get("luca")
+    if isinstance(x, dict):
+        f = x.get("acik_firma") or {}
+        yaz(f"  Luca [{x.get('islem')}{' YAZMA' if x.get('yazma') else ''}]: açık firma {f.get('sirket', '?')} ({f.get('sirket_id', '?')}), dönem {f.get('donem', '?')}")
+        if x.get("hata"):
+            yaz("  HATA: " + str(x["hata"]))
+        if x.get("uyari"):
+            yaz("  UYARI: " + str(x["uyari"]))
+        if x.get("belirsiz"):
+            yaz("  BELİRSİZ: yazma isteği gitmiş olabilir; YENİDEN DENEMEDEN önce Luca'dan okuyup doğrulayın.")
+        for d_ in x.get("diyaloglar") or []:
+            yaz("  Diyalog: " + str(d_))
+        if x.get("engellenen_sayisi"):
+            yaz(f"  Engellenen istek ({x['engellenen_sayisi']}, okuma kipi): " + ", ".join(x.get("engellenen") or []))
+        if x.get("yazma_istekleri"):
+            yaz(f"  Yazma isteği: {x['yazma_istekleri']}")
+        if x.get("yeni_pencereler"):
+            yaz("  Açılan pencereler: " + ", ".join(x["yeni_pencereler"]))
+        for e_ in x.get("ekranlar") or []:
+            yaz("  Ekran: " + str(e_))
+        if x.get("ozet"):
+            yaz("  Sonuç: " + str(x["ozet"]))
+        if x.get("sonuc_dosyasi"):
+            yaz("  Ayrıntı: " + str(x["sonuc_dosyasi"]))
     if k.get("aktar_not"):
         yaz("  " + str(k["aktar_not"]).replace("\n", "\n  "))
     t = k.get("toplu")
@@ -268,7 +299,48 @@ def k_aktar(a):
     return _istek_birak(istek, f"GİB'den E-Mükellef'e aktarma — {a.bas} – {a.bit} — " + ("YÜKLEME" if a.yukle else "yalnız listeleme"), a.bekle)
 
 
-def _istek_birak(istek, aciklama, bekle):
+def k_luca(a):
+    istek = {"tur": "luca", "islem": a.islem, "aciklama": a.aciklama or "", "yazma": bool(a.yazma), "ekran": bool(a.ekran)}
+    if a.islem != "durum":
+        if not (a.firma and a.ay and a.yil):
+            yaz("--firma, --ay ve --yil gerekli (yanlış firmada çalışmamak için her işlem firmayı seçer).")
+            return 2
+        if not a.aciklama:
+            yaz("--aciklama gerekli (programın günlüğüne ne yapıldığı yazılır).")
+            return 2
+        kayit, hata = firma_bul(a.firma)
+        if hata:
+            yaz(hata)
+            return 2
+        istek.update({"firma": int(kayit["emukellef_id"]), "ay": a.ay, "yil": a.yil})
+        etiket = f"{kayit.get('ad')} — {AYLAR[a.ay - 1]} {a.yil}"
+    else:
+        etiket = "açık firma"
+    for k_, alan in (("cerceve", "cerceve"), ("ac", "ac"), ("sayfa", "sayfa"), ("bekle", "bekle_sn"), ("ad", "ad"), ("diyalog", "diyalog")):
+        if getattr(a, alan, None) is not None:
+            istek[k_] = getattr(a, alan)
+    if a.param:
+        try:
+            istek["param"] = json.loads(Path(a.param[1:]).read_text(encoding="utf-8") if a.param.startswith("@") else a.param)
+        except (OSError, ValueError) as e:
+            yaz(f"--param okunamadı: {e}")
+            return 2
+    if a.islem == "js":
+        kod = Path(a.kod_dosya).read_text(encoding="utf-8") if a.kod_dosya else a.kod
+        if not kod:
+            yaz("--kod ya da --kod-dosya gerekli.")
+            return 2
+        istek["kod"] = kod
+    if a.islem == "betik":
+        if not a.dosya:
+            yaz("--dosya gerekli.")
+            return 2
+        istek["dosya"] = str(Path(a.dosya).resolve())
+    return _istek_birak(istek, f"Luca {a.islem}{' (YAZMA)' if a.yazma else ''} — {etiket}" + (f" — {a.aciklama}" if a.aciklama else ""),
+                        a.zaman_asimi, aralik=0.5)
+
+
+def _istek_birak(istek, aciklama, bekle, aralik=2):
     """İsteği programa bırakır ve sonucu bekler (programın kendi penceresinde, kullanıcı düğmeye basmış gibi çalışır)."""
     d = durum_oku()
     if not d or not d["canli"]:
@@ -291,7 +363,7 @@ def _istek_birak(istek, aciklama, bekle):
     yaz(f"İstek bırakıldı ({kid}): {aciklama}")
     bas, alindi, uyarildi = time.time(), False, False
     while time.time() - bas < bekle:
-        time.sleep(2)
+        time.sleep(aralik)
         d = durum_oku()
         if not d or not d["canli"]:
             yaz("Program kapandı ya da yanıt vermiyor; istek geri çekildi." if _geri_cek(kid) else "Program kapandı ya da yanıt vermiyor.")
@@ -410,6 +482,26 @@ def main(argv=None):
     x.add_argument("--sgk-yok", action="store_true", help="MUHSGK'nın SGK tahakkuk/hizmet belgelerini aktarma")
     x.add_argument("--bekle", type=int, default=2 * 3600)
     x.set_defaults(f=k_aktar)
+    x = alt.add_parser("luca", help="programın Luca oturumunda iş (ayrı Chrome açmadan)")
+    x.add_argument("islem", choices=["durum", "ekran", "js", "betik"])
+    x.add_argument("--firma")
+    x.add_argument("--ay", type=int, choices=range(1, 13))
+    x.add_argument("--yil", type=int)
+    x.add_argument("--aciklama", help="işin amacı (günlüğe yazılır)")
+    x.add_argument("--cerceve", help="frm3 (içerik), frm4 (firma), iç içe: frm3>ad ya da frm3>#0")
+    x.add_argument("--sayfa", type=int, help="Luca açılır penceresi sırası (0/boş: ana pencere)")
+    x.add_argument("--ac", help="ekran: çerçeveyi bu Luca sayfasına götür (ör. 'fisListesi.do?..')")
+    x.add_argument("--kod")
+    x.add_argument("--kod-dosya")
+    x.add_argument("--dosya", help="betik: scripts/luca_betik/<ad>.py")
+    x.add_argument("--param", help="JSON ya da @dosya.json (js'de işleve argüman, betikte b.param)")
+    x.add_argument("--ad", help="ekran görüntüsü adı")
+    x.add_argument("--bekle-sn", type=float, help="sayfa açıldıktan / js'den sonra ekran görüntüsü öncesi bekleme (sn)")
+    x.add_argument("--ekran", action="store_true", help="durum/js: ekran görüntüsü de al")
+    x.add_argument("--yazma", action="store_true", help="Luca'ya yazar (programda 'Luca yazma izni' açık olmalı)")
+    x.add_argument("--diyalog", choices=["kabul", "reddet"], help="Luca onay pencerelerine cevap (kabul yalnız --yazma ile)")
+    x.add_argument("--zaman-asimi", type=int, default=900, help="sonucu en çok bu kadar bekle (sn)")
+    x.set_defaults(f=k_luca)
     x = alt.add_parser("gunluk")
     x.add_argument("satir", nargs="?", type=int, default=25)
     x.set_defaults(f=k_gunluk)

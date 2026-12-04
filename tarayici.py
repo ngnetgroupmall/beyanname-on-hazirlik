@@ -31,6 +31,7 @@ import emukellef
 import firma_bilgi
 import kdv_kar
 import luca
+import luca_islem
 import luca_sorgu
 import ozet
 import takip
@@ -1510,6 +1511,22 @@ class Isci:
             if engel[h]:
                 self._log(f"UYARI: {engel[h]}; bu hizmetin sorguları çalıştırılmayacak.")
         return engel
+
+    def _g_luca_islem(self, istek):
+        """komut.py luca: Claude'un Luca'daki işi (bkz. luca_islem.py). Sonuç 'luca_islem_sonuc' olayıyla döner."""
+        try:
+            if self.ctx is None or luca.luca_sayfasi(self.ctx) is None:
+                raise luca.LucaHatasi("Luca penceresi açık değil (Luca girişi gerekiyor)")
+            ozet = luca_islem.calistir(self.ctx, istek, self._log, self._iptal_mi)
+            if ozet.get("durum") == "hata" and not self._luca_kontrol():
+                ozet["hata"] = "Luca oturumu düşmüş olabilir: " + str(ozet.get("hata"))
+                self._luca_guncelle(sessiz=True)
+                self._durum_bildir()
+        except luca.Iptal:
+            ozet = {"durum": "hata", "hata": "iptal edildi"}
+        except Exception as e:
+            ozet = {"durum": "hata", "hata": f"{type(e).__name__}: {str(e).splitlines()[0][:400] if str(e) else ''}"}
+        self._olay("luca_islem_sonuc", {"id": istek.get("id"), "ozet": ozet})
 
     def _g_baslat(self, secim):
         f = secim["firma"]
