@@ -158,9 +158,15 @@ _PENCERE_SABIT_JS = """(() => {
     } catch (e) {}
 })();"""
 _U32 = []
+_PENCERE_KILIDI = threading.RLock()                 # Luca işçi havuzu: birden çok iş parçacığı pencere stillerine dokunabilir
 
 
 def _user32():
+    with _PENCERE_KILIDI:
+        return _user32_kur()
+
+
+def _user32_kur():
     if not _U32:
         import ctypes
         from ctypes import wintypes
@@ -261,10 +267,17 @@ def _arka_plana_al(onceki=None):
     -> (stili değiştirilen pencere sayısı, odak: True verildi | False verilemedi | None gerekmedi)."""
     if os.name != "nt":
         return 0, None
+    with _PENCERE_KILIDI:
+        return _arka_plana_al_kilitli(onceki)
+
+
+def _arka_plana_al_kilitli(onceki):
     u = _user32()
     sanal_sol = u.GetSystemMetrics(76)              # SM_XVIRTUALSCREEN; GetWindowRect ile aynı koordinat sistemi
     pencereler = _chrome_pencereleri()
-    onde_bizim = u.GetForegroundWindow() in pencereler          # gizlemeden ÖNCE bakılır (gizlenen pencere önden düşer)
+    on = u.GetForegroundWindow()                    # gizlemeden ÖNCE bakılır (gizlenen pencere önden düşer)
+    onde_bizim = on in pencereler and pencereler[on] <= sanal_sol   # yalnız ekran DIŞINDAKİ pencere öne geçtiyse odak geri verilir
+                                                                    # (başka işçinin görünür giriş penceresinden odak alınmaz)
     n = 0
     for h, sag in pencereler.items():
         if sag > sanal_sol:                         # ekranda görünen pencereye dokunulmaz
@@ -288,8 +301,9 @@ def _arka_plana_al(onceki=None):
 class Isci:
     FORM = "#giris_form_load"                       # E-Mükellef giriş formunun yüklendiği kutu
 
-    def __init__(self, olay_kuyrugu: queue.Queue):
+    def __init__(self, olay_kuyrugu: queue.Queue, profil=None, ad="playwright-isci"):
         self.olaylar = olay_kuyrugu
+        self.profil = Path(profil) if profil else PROFIL      # Luca işçi havuzu her işçiye ayrı profil verir (luca_havuz.py)
         self.gorevler = queue.Queue()
         self.iptal_istendi = threading.Event()
         self.ctx = None
@@ -305,7 +319,7 @@ class Isci:
         self.son = None                             # son çalıştırmanın durumu ("yalnız hatalıları tekrar dene" için)
         self.sira = 0                               # gönderilen görev sayacı (arayüz iş parçacığında artar)
         self.iptal_sira = 0                         # bu sıraya kadar gönderilen görevler iptal edildi
-        self.thread = threading.Thread(target=self._calis, name="playwright-isci", daemon=True)
+        self.thread = threading.Thread(target=self._calis, name=ad, daemon=True)
         self.thread.start()
 
     # ------------------------------------------------------------ arayüzden çağrılanlar
@@ -380,21 +394,21 @@ class Isci:
         """Chrome'u kalıcı profille açar. Varsayılan arka planda (penceresiz); gorunur=True elle giriş/sorun giderme içindir.
         ekran_disi=True (27.11.2026): gerçek Chrome penceresi ama ekranın dışında — Luca paketi gizli (headless) tarayıcıda
         ssoGiris 500 veriyor; tarayıcı kimliği değiştirilmeden Luca'yı kullanıcıya pencere göstermeden açmanın yolu bu."""
-        PROFIL.mkdir(parents=True, exist_ok=True)
+        self.profil.mkdir(parents=True, exist_ok=True)
         try:
             if ekran_disi and not gorunur:
                 self._on_kaydet()                   # Chrome açılırken öne geçer: odak sonra bu pencereye geri verilir
                 sol, ust = _ekran_disi_konum()
                 ctx = self.p.chromium.launch_persistent_context(
-                    str(PROFIL), channel="chrome", headless=False, viewport={"width": 1280, "height": 900},
+                    str(self.profil), channel="chrome", headless=False, viewport={"width": 1280, "height": 900},
                     accept_downloads=False, args=[f"--window-position={sol},{ust}", "--window-size=1280,900"])
             elif gorunur:
                 ctx = self.p.chromium.launch_persistent_context(
-                    str(PROFIL), channel="chrome", headless=False, no_viewport=True,
+                    str(self.profil), channel="chrome", headless=False, no_viewport=True,
                     accept_downloads=False, args=["--start-maximized"])
             else:
                 ctx = self.p.chromium.launch_persistent_context(
-                    str(PROFIL), channel="chrome", headless=True, viewport={"width": 1280, "height": 900},
+                    str(self.profil), channel="chrome", headless=True, viewport={"width": 1280, "height": 900},
                     accept_downloads=False)
         except Exception as e:
             if chrome_yolu() is None:               # başka bilgisayarda en olası neden: Chrome kurulu değil

@@ -8,6 +8,7 @@ import calendar
 import io
 import json
 import re
+import threading
 import time
 import zipfile
 from datetime import date, datetime
@@ -174,20 +175,28 @@ def _yapi_ozeti(yapi):
             + "; çerçeveler=" + ", ".join(yapi["cerceveler"][:4]) + f"; robot={yapi['robot']}")
 
 
-SURELER = []          # son giriş adımlarının süreleri [(ad, sn)] — tanı için (değer içermez); tarayici.py ayrıntı günlüğüne yazar
+_SURE_YERI = threading.local()  # son giriş adımlarının süreleri [(ad, sn)] — tanı için (değer içermez); tarayici.py ayrıntı günlüğüne
+                                 # yazar. İş parçacığına özel: Luca işçi havuzunda (luca_havuz.py) eşzamanlı girişler karışmasın.
+
+
+def _sureler():
+    l = getattr(_SURE_YERI, "liste", None)
+    if l is None:
+        l = _SURE_YERI.liste = []
+    return l
 
 
 def _sure(ad, t0):
     """Adımın süresini kaydeder; sonraki adım için yeni başlangıç zamanını döner."""
     simdi = time.perf_counter()
-    SURELER.append((ad, simdi - t0))
+    _sureler().append((ad, simdi - t0))
     return simdi
 
 
 def sure_ozeti():
     """Son girişin adım süreleri (okununca sıfırlanır)."""
-    ozet = ", ".join(f"{ad} {sn:.1f} sn" for ad, sn in SURELER)
-    del SURELER[:]
+    ozet = ", ".join(f"{ad} {sn:.1f} sn" for ad, sn in _sureler())
+    del _sureler()[:]
     return ozet
 
 
@@ -315,7 +324,7 @@ def giris_yap(ctx, musteri_no, kullanici, parola, bekle_sn=45):
     Döner: ('tamam', '') | ('dogrulama', {resim: PNG, mesaj}) | ('robot', mesaj) | ('hata', mesaj) | ('belirsiz', mesaj).
     'dogrulama': Luca ek kod istiyor (iki aşamalı doğrulama kapalıysa güvenlik kodu). Program kodu ÇÖZMEZ; resim kullanıcıya
     gösterilir, yazdığı kod giris_kod() ile gönderilir. Parola ve diğer bilgiler hiçbir yere yazılmaz; hata metninden de ayıklanır."""
-    del SURELER[:]
+    del _sureler()[:]
     t = time.perf_counter()
     pg = _giris_sayfasi(ctx)
     pg.goto(LUCA_GIRIS, timeout=60_000)
@@ -345,7 +354,7 @@ def giris_kod(ctx, musteri_no, kullanici, parola, kod, bekle_sn=45):
         return giris_yap(ctx, musteri_no, kullanici, parola, bekle_sn)
     if not pg.url.startswith(LUCA_GIRIS.split("/LUCASSO/")[0] + "/"):
         raise LucaHatasi("Luca giriş sayfası beklenen adreste değil; kod gönderilmedi.")
-    del SURELER[:]
+    del _sureler()[:]
     t = time.perf_counter()
     _bilgileri_yaz(pg, musteri_no, kullanici, parola, yalniz_bos=True)
     _klavyeyle_yaz(pg.locator(_girdi_secici(ek[0])).first, kod)

@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.5.1",
+  "surum": "2026.12.5.2",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "769d8fbb6ee41b09ece465ddceeb2ea4b0de88ec31bf57676113c7eaebed3ec9",
@@ -13,17 +13,18 @@
     "giris_kasasi.py": "dd5548bc6b2a7a4ced92f51935a90c00cbe9337cd1161f01a20afeae20bea992",
     "guncelle.py": "71b75433c720904cf041ca7a1a08ee4b72305696ae622aee2736ba4566fcb27c",
     "kdv_kar.py": "4a9e8a94b32a2acaf8bc6c18930bc536fb832f400c0fc1e6f10e2048b29719e9",
-    "komut.py": "06a8a3de4c6a48f6702994238a0bf1cd3a9d2bf03d4909c295368ec16ebcbf46",
+    "komut.py": "1794f3dae41b62b10e1fe4fbbbeac955810f625b0f4f6890dbf3651e4e8fcb0d",
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",
-    "luca.py": "c7ca18e40ea5d05b0ba35ea96412b41e7c7840bb447d64ee94c810ffd30d512f",
+    "luca.py": "3971e77cd8e282aed1b5a78a58c2fb15306fcfb61056f5b16f204d80e0a5cf58",
+    "luca_havuz.py": "65aa5af896b97a32d8339ba05e8d72e898cd2f404d46263c2b02fd520fbcc2e9",
     "luca_islem.py": "c73960fa5fa43da1fa0081296a9f290ec1c271c4ae1aa1afa6e331fc45f4b005",
     "luca_kasasi.py": "da66957edfd8a6918e3189863564956b232fc1315d6823acecc538c0b8241d3b",
     "luca_sorgu.py": "15ecc2faaf847b3b2fed73c072e9c054eb888a09e097a2e71c70d3261afed678",
-    "onhazirlik.py": "db41cba9fc44c3485d0a452eccdaa42dcccebd7c5482f2eeeb0fefaf932787a8",
+    "onhazirlik.py": "5eaa5125cab0b32231e237b699fea66dd0b6784ce45159fb567c5b762c94e297",
     "ozet.py": "e429b249b384e3166031b904a0a5ae64bb38d7c401dc51d57a7c66b56cf2021e",
     "pano.py": "97521092865cfc92d14d12bbd7552ca3ef914b327102310174f33d19a1ff8d97",
     "takip.py": "80217c157211e356208b7eddab081347cb8ac3dcd042c47562d9f4ae0151a4a7",
-    "tarayici.py": "05ce377230bb3376603d80e9270e804f0e2530a7a116ed81a79217c024eefdc8",
+    "tarayici.py": "942988cda25f61a7168825dbedb0d14ea0584934a462734dbe9d9dd753b9e22f",
     "totp_kasasi.py": "7074b874e16e873df6033c1cdc5e1ff1717ed8967f7bce63b904a2745dbf01ee"
   }
 }

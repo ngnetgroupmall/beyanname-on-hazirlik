@@ -27,6 +27,8 @@ Kullanım (python -X utf8 komut.py ...):
                                          js --kod "<ifade/işlev>" | --kod-dosya x.js [--cerceve frm3>#0] [--sayfa 1] [--param '{..}']
                                          betik --dosya scripts/luca_betik/<ad>.py [--param '{..}']   calistir(b) işlevi
                                          --yazma: Luca'ya yazar (programda 'Luca yazma izni' açık olmalı); --diyalog kabul
+                                         Paralel: program meşgulken de çalışır; her firma ayrı Luca oturumunda (luca_havuz.py),
+                                         aynı firmaya gelen işler sırayla. --oturum ana: programın kendi oturumunda (boşalınca).
 
 Haberleşme: %LOCALAPPDATA%\\KdvOnHazirlik\\komut\\istek.json (bu araç yazar) ve durum.json (program yazar).
 """
@@ -48,6 +50,7 @@ import ayar  # noqa: E402
 VERI = ayar.VERI
 KOMUT_KLASORU = Path(os.environ.get("KDV_KOMUT_KLASORU") or (VERI / "komut"))      # ortam değişkeni yalnız testler için
 ISTEK, DURUM = KOMUT_KLASORU / "istek.json", KOMUT_KLASORU / "durum.json"
+LUCA_KLASORU = KOMUT_KLASORU / "luca"      # luca istekleri (istek başına dosya; program meşgulken de paralel Luca oturumunda çalışır)
 FIRMALAR = ayar.kayit_koku()[0] or ayar.VARSAYILAN_KOK      # firma klasörlerinin ana klasörü (programdaki 'Kayıt klasörü')
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
 CANLI_SN = 12                                # durum.json bu kadar saniyeden eskiyse program kapalı/donmuş sayılır
@@ -91,6 +94,13 @@ def durum_satiri(d):
     if d.get("pencere"):
         s += f"; AÇIK PENCERE: {d['pencere']} (kullanıcının girişi bekleniyor)"
     s += "; şu an bir işlem ÇALIŞIYOR" if d.get("calisiyor") else "; boşta"
+    h = d.get("luca_havuz")
+    if isinstance(h, dict):
+        isciler = h.get("isciler") or []
+        s += (f"\nLuca paralel oturumları: {len(isciler)}/{h.get('sinir')} açık"
+              + (", " + ", ".join(f"#{i.get('no')} {i.get('durum')}" + (f" ({i.get('is')})" if i.get("is") else "") for i in isciler) if isciler else "")
+              + (f"; bekleyen: {len(h.get('bekleyen') or [])}" if h.get("bekleyen") else "")
+              + ("" if h.get("etkin") else f"; KULLANILAMIYOR: {h.get('neden')} (Luca işleri ana oturumda sırayla)"))
     return s
 
 
@@ -117,6 +127,9 @@ def k_durum(a):
         yaz(f"Son komut: {k.get('id')} — {k.get('firma', '')} {k.get('donem', '')} — {k.get('durum')}" + (f" ({k.get('neden')})" if k.get("neden") else ""))
     if ISTEK.is_file():
         yaz("Bekleyen bir istek var (program boşalınca alır).")
+    for k_ in ((d or {}).get("luca_komutlar") or {}).values() if d and d["canli"] else []:
+        yaz(f"Luca komutu: {k_.get('id')} — {k_.get('firma', '')} {k_.get('donem', '')} — {k_.get('durum')}"
+            + (f" (oturum {k_.get('isci')})" if k_.get("isci") else "") + (f" ({k_.get('neden')})" if k_.get("neden") else ""))
     return 0 if d and d["canli"] else 2
 
 
@@ -203,7 +216,8 @@ def _sonuc_yaz(k):
     x = k.get("luca")
     if isinstance(x, dict):
         f = x.get("acik_firma") or {}
-        yaz(f"  Luca [{x.get('islem')}{' YAZMA' if x.get('yazma') else ''}]: açık firma {f.get('sirket', '?')} ({f.get('sirket_id', '?')}), dönem {f.get('donem', '?')}")
+        yaz(f"  Luca [{x.get('islem')}{' YAZMA' if x.get('yazma') else ''}]: açık firma {f.get('sirket', '?')} ({f.get('sirket_id', '?')}), dönem {f.get('donem', '?')}"
+            + (f"; paralel oturum {x['isci']}" + (" (aynı firmada devam)" if k.get("devam") else " (sayfa durumu yeni)") if x.get("isci") else "; ana oturum"))
         if x.get("hata"):
             yaz("  HATA: " + str(x["hata"]))
         if x.get("uyari"):
@@ -316,7 +330,8 @@ def k_luca(a):
         etiket = f"{kayit.get('ad')} — {AYLAR[a.ay - 1]} {a.yil}"
     else:
         etiket = "açık firma"
-    for k_, alan in (("cerceve", "cerceve"), ("ac", "ac"), ("sayfa", "sayfa"), ("bekle", "bekle_sn"), ("ad", "ad"), ("diyalog", "diyalog")):
+    for k_, alan in (("cerceve", "cerceve"), ("ac", "ac"), ("sayfa", "sayfa"), ("bekle", "bekle_sn"), ("ad", "ad"), ("diyalog", "diyalog"),
+                     ("oturum", "oturum")):
         if getattr(a, alan, None) is not None:
             istek[k_] = getattr(a, alan)
     if a.param:
@@ -337,22 +352,27 @@ def k_luca(a):
             return 2
         istek["dosya"] = str(Path(a.dosya).resolve())
     return _istek_birak(istek, f"Luca {a.islem}{' (YAZMA)' if a.yazma else ''} — {etiket}" + (f" — {a.aciklama}" if a.aciklama else ""),
-                        a.zaman_asimi, aralik=0.5)
+                        a.zaman_asimi, aralik=0.5, luca=True)
 
 
-def _istek_birak(istek, aciklama, bekle, aralik=2):
-    """İsteği programa bırakır ve sonucu bekler (programın kendi penceresinde, kullanıcı düğmeye basmış gibi çalışır)."""
+def _istek_birak(istek, aciklama, bekle, aralik=2, luca=False):
+    """İsteği programa bırakır ve sonucu bekler (programın kendi penceresinde, kullanıcı düğmeye basmış gibi çalışır).
+    luca=True: program paralel Luca kanalını destekliyorsa (durum.json'da 'luca_havuz') istek LUCA_KLASORU/<kid>.json'a bırakılır:
+    program meşgulken de alınır, birden çok istek aynı anda bekleyebilir."""
     d = durum_oku()
     if not d or not d["canli"]:
         yaz(durum_satiri(d))
         return 2
     kid = time.strftime("%H%M%S-") + uuid.uuid4().hex[:6]
     istek = {"id": kid, **istek}
-    KOMUT_KLASORU.mkdir(parents=True, exist_ok=True)
-    gecici = ISTEK.with_name(f"istek-{kid}.tmp")
+    hedef = ISTEK
+    if luca and isinstance(d.get("luca_havuz"), dict):
+        hedef = LUCA_KLASORU / f"{kid}.json"
+    hedef.parent.mkdir(parents=True, exist_ok=True)
+    gecici = hedef.with_name(f"istek-{kid}.tmp")
     gecici.write_text(json.dumps(istek, ensure_ascii=False), encoding="utf-8")
     try:
-        os.rename(gecici, ISTEK)                 # Windows'ta hedef varsa hata verir: bekleyen isteğin üzerine yazılmaz
+        os.rename(gecici, hedef)                 # Windows'ta hedef varsa hata verir: bekleyen isteğin üzerine yazılmaz
     except OSError:
         try:
             gecici.unlink()
@@ -360,15 +380,17 @@ def _istek_birak(istek, aciklama, bekle, aralik=2):
             pass
         yaz("Bekleyen başka bir istek var; önce onun bitmesini bekleyin (komut.py durum).")
         return 2
-    yaz(f"İstek bırakıldı ({kid}): {aciklama}")
-    bas, alindi, uyarildi = time.time(), False, False
+    yaz(f"İstek bırakıldı ({kid}): {aciklama}" + (" [paralel Luca kanalı]" if hedef != ISTEK else ""))
+    bas, alindi, uyarildi, son_bilgi = time.time(), False, False, None
     while time.time() - bas < bekle:
         time.sleep(aralik)
         d = durum_oku()
         if not d or not d["canli"]:
-            yaz("Program kapandı ya da yanıt vermiyor; istek geri çekildi." if _geri_cek(kid) else "Program kapandı ya da yanıt vermiyor.")
+            yaz("Program kapandı ya da yanıt vermiyor; istek geri çekildi." if _geri_cek(kid, hedef) else "Program kapandı ya da yanıt vermiyor.")
             return 2
         k = d.get("komut") or {}
+        if k.get("id") != kid:                   # paralel Luca kanalındaki kayıt
+            k = (d.get("luca_komutlar") or {}).get(kid) or {}
         if k.get("id") != kid:                   # araya başka komut girdiyse kendi sonucumuz geçmiştedir
             k = (d.get("gecmis") or {}).get(kid) or {}
         if k.get("id") != kid:
@@ -378,23 +400,29 @@ def _istek_birak(istek, aciklama, bekle, aralik=2):
             continue
         if not alindi:
             alindi = True
-            if k.get("durum") == "calisiyor":
+            if k.get("durum") == "calisiyor" and not k.get("kanal"):
                 yaz("Program isteği aldı, çalışıyor…")
+        bilgi = (k.get("durum"), k.get("isci"), k.get("neden"))
+        if k.get("kanal") and k.get("durum") in ("bekliyor", "calisiyor") and bilgi != son_bilgi:
+            son_bilgi = bilgi
+            yaz({"bekliyor": "Bekliyor", "calisiyor": "Çalışıyor"}[k["durum"]]
+                + (f" (Luca oturumu {k['isci']}" + (", aynı firmada devam" if k.get("devam") else "") + ")" if k.get("isci") else "")
+                + (f": {k['neden']}" if k.get("neden") else "") + "…")
         if k.get("durum") in ("bitti", "hata", "reddedildi"):
             _sonuc_yaz(k)
             b = k.get("bitis") or {}
             return 0 if k.get("durum") == "bitti" and not b.get("eksik") and not b.get("durdu") else 1
-    yaz(f"Zaman aşımı ({bekle} sn). " + ("İstek alınmamıştı, geri çekildi." if not alindi and _geri_cek(kid) else
+    yaz(f"Zaman aşımı ({bekle} sn). " + ("İstek alınmamıştı, geri çekildi." if not alindi and _geri_cek(kid, hedef) else
                                          "Program hâlâ çalışıyor olabilir: komut.py durum (işi YENİDEN BAŞLATMAYIN)"))
     return 3
 
 
-def _geri_cek(kid):
-    """Yalnız KENDİ bekleyen isteğimizi siler (başka bir isteğe dokunmaz)."""
+def _geri_cek(kid, hedef=ISTEK):
+    """Yalnız KENDİ bekleyen isteğimizi siler (başka bir isteğe dokunmaz). Program dosyayı sahiplendiyse (yeniden adlandırdıysa) silinemez."""
     try:
-        if (json_oku(ISTEK) or {}).get("id") != kid:
+        if (json_oku(hedef) or {}).get("id") != kid:
             return False
-        ISTEK.unlink()
+        hedef.unlink()
         return True
     except OSError:
         return False
@@ -501,6 +529,8 @@ def main(argv=None):
     x.add_argument("--yazma", action="store_true", help="Luca'ya yazar (programda 'Luca yazma izni' açık olmalı)")
     x.add_argument("--diyalog", choices=["kabul", "reddet"], help="Luca onay pencerelerine cevap (kabul yalnız --yazma ile)")
     x.add_argument("--zaman-asimi", type=int, default=900, help="sonucu en çok bu kadar bekle (sn)")
+    x.add_argument("--oturum", choices=["oto", "ana"], help="ana: programın kendi Luca oturumunda (program boşalınca); "
+                   "varsayılan: paralel Luca oturumunda (program meşgulken de; ayrı firmalar aynı anda)")
     x.set_defaults(f=k_luca)
     x = alt.add_parser("gunluk")
     x.add_argument("satir", nargs="?", type=int, default=25)

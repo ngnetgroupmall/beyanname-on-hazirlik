@@ -36,6 +36,7 @@ import cikti  # noqa: E402
 import emukellef  # noqa: E402
 import giris_kasasi  # noqa: E402
 import guncelle  # noqa: E402
+import luca_havuz  # noqa: E402
 import luca_kasasi  # noqa: E402
 import pano  # noqa: E402
 import totp_kasasi  # noqa: E402
@@ -49,6 +50,7 @@ LUCA_FIRMA_ONBELLEK = VERI / "luca_firmalar.json"
 AYARLAR = VERI / "ayarlar.json"
 KOMUT_KLASORU = VERI / "komut"               # komut.py buraya istek bırakır (Claude eksik veriyi programdan çalıştırır)
 KOMUT_ISTEK, KOMUT_DURUM = KOMUT_KLASORU / "istek.json", KOMUT_KLASORU / "durum.json"
+KOMUT_LUCA_KLASORU = KOMUT_KLASORU / "luca"  # komut.py luca: istek başına <kid>.json (paralel Luca işçi havuzu, luca_havuz.py)
 FIRMALAR_JSON = ayar.firmalar_json()         # program klasöründe varsa o; yoksa (taşınabilir paket) kullanıcı verisinde
 HUKUKI_EK = {"ltd", "ltd.", "limited", "şti", "şti.", "sti", "a.ş", "a.ş.", "a.", "ş.", "anonim", "şirketi", "san", "san.",
              "sanayi", "tic", "tic.", "ticaret", "ve", "dış", "iç", "ithalat", "ihracat", "inşaat", "pazarlama", "ins."}
@@ -1423,7 +1425,7 @@ class RaporPenceresi(tk.Toplevel):
 
 
 class Uygulama:
-    def __init__(self, kok, isci_sinifi=Isci, otomatik=True, acilis_bilgisi=""):
+    def __init__(self, kok, isci_sinifi=Isci, otomatik=True, acilis_bilgisi="", luca_isci_sinifi=None):
         self.kok = kok
         self.surum = guncelle.yerel_surum()
         kok.title(PROGRAM_ADI + (f" — sürüm {self.surum}" if self.surum else ""))
@@ -1436,6 +1438,16 @@ class Uygulama:
         kok.minsize(1100, 620)
         self.olaylar = queue.Queue()
         self.isci = isci_sinifi(self.olaylar)
+        # Claude'un Luca işleri (komut.py luca): ana işçiyi beklemeden, ayrı Luca oturumlarında paralel (luca_havuz.py).
+        # Ayrı olay kuyruğu: havuzun günlükleri ana komut kanalının 'olay kuyruğu boş mu' koşulunu (bkz. _komut_bak) etkilemesin.
+        self.luca_olaylar = queue.Queue()
+        self.luca_komutlar = {}                     # kid -> bekleyen/çalışan Luca komutu kaydı (durum.json 'luca_komutlar')
+        self.luca_gecmis = {}                       # biten Luca komutları (son 30)
+        self.luca_ham = {}                          # kid -> komut.py'nin ham isteği (ana oturuma devretmek için)
+        self.luca_ana_bekleyen = []                 # havuz kullanılamadığında program boşalınca ana oturumda çalışacak istekler
+        self.luca_havuz = luca_havuz.LucaHavuzu(self.luca_olaylar, self._luca_komut_geri, self._luca_ana_kuyruga,
+                                                self._ana_luca_sirketleri, lambda m: self._yaz(m),
+                                                **({"isci_sinifi": luca_isci_sinifi} if luca_isci_sinifi else {}))
         self.calisiyor = False
         self.kosu = False                           # Başlat/tekrar çalışıyor mu (Durdur düğmesi)
         self.toplu = None                           # sık kullanılan firmaların toplu sorgusu sürüyorsa durumu (bkz. _toplu_baslat)
@@ -1461,6 +1473,12 @@ class Uygulama:
             KOMUT_KLASORU.mkdir(parents=True, exist_ok=True)
             if KOMUT_ISTEK.is_file():
                 KOMUT_ISTEK.unlink()
+        except OSError:
+            pass
+        try:
+            KOMUT_LUCA_KLASORU.mkdir(parents=True, exist_ok=True)
+            for eski in KOMUT_LUCA_KLASORU.iterdir():
+                eski.unlink()
         except OSError:
             pass
         self.son_kontrol = self.son_etkinlik = time.time()
@@ -1516,6 +1534,7 @@ class Uygulama:
         kok.protocol("WM_DELETE_WINDOW", self._kapat)
         kok.after(150, self._olaylari_isle)
         kok.after(1000, self._saniye)
+        kok.after(500, self._luca_komut_bak)
         self._yaz("Program açıldı. Tarayıcı arka planda çalışır; giriş gerekirse giriş penceresi açılır.")
         self.ara.focus_set()
         if self.eslesme_hatasi:
@@ -1697,6 +1716,14 @@ class Uygulama:
                          state="normal" if self.emk is True else "disabled")
         menu.add_checkbutton(label="Luca yazma izni (Claude: fiş girme/düzeltme)", command=self._luca_yazma_degistir,
                              variable=self._luca_yazma_degiskeni())
+        alt = tk.Menu(menu, tearoff=0)
+        if not hasattr(self, "luca_isci_v"):
+            self.luca_isci_v = tk.IntVar()
+        self.luca_isci_v.set(luca_havuz.isci_sayisi())
+        for n in (0, 1, 2, 3, 4, 6):
+            alt.add_radiobutton(label="Kapalı (sırayla, ana oturumda)" if n == 0 else f"{n} oturum", value=n, variable=self.luca_isci_v,
+                                command=self._luca_isci_degistir)
+        menu.add_cascade(label="Claude'un paralel Luca oturumları", menu=alt)
         menu.add_separator()
         menu.add_command(label="Kayıt klasörünü aç", command=lambda: self._ac(self.kok_yolu),
                          state="normal" if self._kok_var() else "disabled")
@@ -1747,6 +1774,17 @@ class Uygulama:
             return
         self._yaz("Luca yazma izni AÇILDI: Claude komut.py ile Luca'da fiş girebilir/düzeltebilir." if acik
                   else "Luca yazma izni kapatıldı: Claude Luca'da yalnız okuyabilir.")
+
+    def _luca_isci_degistir(self):
+        n = int(self.luca_isci_v.get())
+        try:
+            self.ayarlar = ayar.ayar_yaz(luca_isci_sayisi=n)
+        except (RuntimeError, OSError) as e:
+            self.luca_isci_v.set(luca_havuz.isci_sayisi())
+            self._yaz(f"UYARI: ayar kaydedilemedi ({e})")
+            return
+        self._yaz(f"Claude'un Luca işleri: en çok {n} paralel Luca oturumu." if n
+                  else "Claude'un Luca işleri: paralel oturum kapalı (program boşalınca ana Luca oturumunda sırayla).")
 
     def _adres_degistir(self):
         """E-Mükellef adresini (ofisi) değiştirir. Adres çalışırken değişmez: ayar yazılır ve program kapanır.
@@ -1799,7 +1837,7 @@ class Uygulama:
         else:
             self.b_giris.pack_forget()
         self.luca_nokta.itemconfigure(self.luca_nokta_no, fill="#35c46a" if self.luca is True else "#9aa3af")
-        self.luca_yazi.configure(text="Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı")
+        self.luca_yazi.configure(text=("Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı") + self._luca_havuz_yazisi())
         if self.luca is True:
             self.b_luca.pack_forget()
         else:
@@ -2317,6 +2355,7 @@ class Uygulama:
     def _saniye(self):
         try:
             self._saniye_isle()
+            self.luca_havuz.tik()
             self._komut_bak()
             self._durum_dosyasi_yaz()
         except Exception as e:                      # zamanlayıcı hiçbir hatada durmasın
@@ -2353,7 +2392,8 @@ class Uygulama:
         try:
             json_yaz(KOMUT_DURUM, {"zaman": time.time(), "saat": datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "pid": os.getpid(),
                                    "emukellef": self.emk, "luca": self.luca, "gorunur": self.gorunur, "calisiyor": self.calisiyor,
-                                   "pencere": pencere, "komut": self.komut, "gecmis": self.komut_gecmis})
+                                   "pencere": pencere, "komut": self.komut, "gecmis": {**self.komut_gecmis, **self.luca_gecmis},
+                                   "luca_havuz": self.luca_havuz.ozet(), "luca_komutlar": self.luca_komutlar})
         except OSError:
             pass                                    # okuyan o an dosyayı tutuyor olabilir; bir sonraki turda yazılır
 
@@ -2366,6 +2406,17 @@ class Uygulama:
         kuyruk = getattr(self.isci, "gorevler", None)
         if (kuyruk is not None and not kuyruk.empty()) or not self.olaylar.empty():
             return                                  # işçide bekleyen görev / işlenmemiş olay varken başlama
+        self.luca_ana_sira = not getattr(self, "luca_ana_sira", False)
+        kilitli = {i.get("sirket_id") for _, i in self.luca_havuz.calisan.values()}
+        uygun = [x for x in self.luca_ana_bekleyen if self._luca_ham_sirket(x) not in kilitli]
+        if uygun and (self.luca_ana_sira or not KOMUT_ISTEK.is_file()):     # istek.json ile dönüşümlü (biri ötekini bekletmesin)
+            istek = uygun[0]                        # paralel oturum kullanılamadığı için ana oturuma devredilen Luca isteği
+            self.luca_ana_bekleyen.remove(istek)
+            kid = str(istek.get("id") or "")
+            self.luca_komutlar.pop(kid, None)
+            self.luca_ham.pop(kid, None)
+            self._komut_calistir(istek)
+            return
         try:
             if not KOMUT_ISTEK.is_file():
                 return
@@ -3344,33 +3395,16 @@ class Uygulama:
                       + (" + aktarılanları indir" if indir else ""))
             self._aktar_gonder({"tarih_bas": f"{bas:%d.%m.%Y}", "tarih_bit": f"{bit:%d.%m.%Y}", "sgk": istek.get("sgk", True) is not False,
                                 "yalniz_listele": not yukle}, indir=indir, komut=True)
-        elif tur == "luca":                         # Claude'un Luca işi (luca_islem.py): programın Luca oturumunda
+        elif tur == "luca":                         # Claude'un Luca işi (luca_islem.py): programın (ana) Luca oturumunda
             if self.luca is not True:
                 return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile giriş yapmalı")
-            islem = istek.get("islem")
-            if islem not in ("durum", "ekran", "js", "betik"):
-                return reddet("bilinmeyen Luca işlemi")
-            if istek.get("yazma") is True and not ayar.ayarlari_oku().get("luca_yazma"):
-                return reddet("Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')")
-            is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
-                                             "diyalog", "aciklama")}
-            is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
-            etiket, donem = "Luca'da açık firma", ""
-            if islem != "durum":
-                f = istek.get("firma")
-                adaylar = [x for x in self.tum if isinstance(f, int) and not isinstance(f, bool) and x["id"] == f]
-                if len(adaylar) != 1:
-                    return reddet("firma bulunamadı")
-                firma = adaylar[0]
-                if not firma.get("luca"):
-                    return reddet("bu firma için Luca firması tanımlı değil (kullanıcı programda Luca sorgusuyla bir kez Başlat'a basarak tanımlar)")
-                ay, yil = istek.get("ay"), istek.get("yil")
-                if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
-                    return reddet("dönem geçersiz")
-                is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil})
-                etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
+            d_ = self._luca_istek_dogrula(istek, kid)
+            if isinstance(d_, str):
+                return reddet(d_)
+            is_, etiket, donem = d_
+            islem = is_["islem"]
             self.komut = {"id": kid, "durum": "calisiyor", "tur": "luca", "firma": etiket, "donem": donem, "islem": islem,
-                          "yazma": is_["yazma"], "baslangic": simdi}
+                          "yazma": is_["yazma"], "baslangic": simdi, "sirket_id": is_.get("sirket_id")}
             self._yaz(f"Komut alındı (komut.py): Luca {islem}{' (YAZMA)' if is_['yazma'] else ''} — {etiket} {donem}"
                       + (f" — {str(istek.get('aciklama'))[:120]}" if istek.get("aciklama") else ""))
             self.isci.gonder("luca_islem", istek=is_)
@@ -3378,6 +3412,158 @@ class Uygulama:
         else:
             return reddet(f"bilinmeyen komut türü: {str(tur)[:30]}")
         self._durum_dosyasi_yaz(zorla=True)
+
+    # ---- Claude'un Luca işleri: istek doğrulama (ana oturum ve paralel havuz ortak) ve paralel kanal (luca_havuz.py)
+    def _luca_istek_dogrula(self, istek, kid):
+        """-> (luca_islem isteği, firma etiketi, dönem metni) ya da red nedeni (str)."""
+        islem = istek.get("islem")
+        if islem not in ("durum", "ekran", "js", "betik"):
+            return "bilinmeyen Luca işlemi"
+        if istek.get("yazma") is True and not ayar.ayarlari_oku().get("luca_yazma"):
+            return "Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')"
+        is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
+                                         "diyalog", "aciklama")}
+        is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
+        etiket, donem = "Luca'da açık firma", ""
+        if islem != "durum":
+            f = istek.get("firma")
+            adaylar = [x for x in self.tum if isinstance(f, int) and not isinstance(f, bool) and x["id"] == f]
+            if len(adaylar) != 1:
+                return "firma bulunamadı"
+            firma = adaylar[0]
+            if not firma.get("luca"):
+                return "bu firma için Luca firması tanımlı değil (kullanıcı programda Luca sorgusuyla bir kez Başlat'a basarak tanımlar)"
+            ay, yil = istek.get("ay"), istek.get("yil")
+            if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
+                return "dönem geçersiz"
+            is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil})
+            etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
+        return is_, etiket, donem
+
+    def _luca_komut_bak(self):
+        """komut.py luca isteklerini (KOMUT_LUCA_KLASORU/<kid>.json) program meşgulken de alır; dosya yeniden adlandırılarak sahiplenilir
+        (istemcinin geri çekmesiyle yarışmasın)."""
+        try:
+            for p in sorted(KOMUT_LUCA_KLASORU.glob("*.json"), key=self._luca_dosya_sirasi)[:10]:      # geliş sırasıyla
+                alinan = p.with_suffix(".alindi")
+                try:
+                    os.rename(p, alinan)
+                except OSError:
+                    continue
+                try:
+                    istek = json.loads(alinan.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    istek = None
+                finally:
+                    try:
+                        alinan.unlink()
+                    except OSError:
+                        pass
+                self._luca_istek_al(istek)
+        except Exception as e:
+            try:
+                self._yaz(f"UYARI: Luca komutu alınamadı: {type(e).__name__}: {str(e)[:150]}")
+            except Exception:
+                pass
+        finally:
+            self.kok.after(300, self._luca_komut_bak)
+
+    @staticmethod
+    def _luca_dosya_sirasi(p):
+        try:
+            return p.stat().st_mtime_ns, p.name
+        except OSError:
+            return 0, p.name
+
+    def _luca_istek_al(self, istek):
+        kid = re.sub(r"[^0-9A-Za-z_-]", "", str(istek.get("id") or ""))[:40] if isinstance(istek, dict) else ""
+        if not kid:
+            self._yaz("Luca komutu reddedildi: istek dosyası okunamadı")
+            return
+        istek["id"] = kid
+        if kid in self.luca_komutlar or kid in self.luca_gecmis or kid in self.komut_gecmis or (self.komut or {}).get("id") == kid                 or any(x.get("id") == kid for x in self.luca_ana_bekleyen):
+            self._yaz(f"Luca komutu yok sayıldı: {kid} zaten alınmış (aynı istek ikinci kez çalıştırılmaz)")
+            return
+        simdi = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+        self.luca_ham[kid] = istek
+        self.luca_komutlar[kid] = {"id": kid, "durum": "bekliyor", "tur": "luca", "islem": istek.get("islem"),
+                                   "yazma": istek.get("yazma") is True, "baslangic": simdi, "kanal": "paralel"}
+        if istek.get("tur") != "luca":
+            return self._luca_komut_geri(kid, "reddedildi", neden="bu kanal yalnız Luca işleri içindir")
+        if istek.get("islem") == "durum" or istek.get("oturum") == "ana":
+            return self._luca_ana_kuyruga(kid, None, "ana oturum istendi" if istek.get("oturum") == "ana" else "durum ana oturuma bakar")
+        d_ = self._luca_istek_dogrula(istek, kid)
+        if isinstance(d_, str):
+            return self._luca_komut_geri(kid, "reddedildi", neden=d_)
+        is_, etiket, donem = d_
+        self.luca_komutlar[kid].update({"firma": etiket, "donem": donem})
+        self._yaz(f"Komut alındı (komut.py, paralel): Luca {is_['islem']}{' (YAZMA)' if is_['yazma'] else ''} — {etiket} {donem}"
+                  + (f" — {str(istek.get('aciklama'))[:120]}" if istek.get("aciklama") else ""))
+        red = self.luca_havuz.ekle(kid, is_)
+        if red:
+            self._luca_komut_geri(kid, "reddedildi", neden=red)
+
+    def _luca_komut_geri(self, kid, durum, neden=None, **ek):
+        """Havuzdan gelen durum: kaydı günceller, bitince geçmişe alır; durum.json hemen yazılır."""
+        k = self.luca_komutlar.get(kid) or self.luca_gecmis.get(kid) or {"id": kid, "tur": "luca", "kanal": "paralel"}
+        k.update({"durum": durum}, **ek)
+        k.pop("neden", None)                        # eski ara not ("sırada" gibi) sonuçta kalmasın
+        if neden:
+            k["neden"] = neden
+        if durum in ("bitti", "hata", "reddedildi"):
+            k["bitis_saati"] = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+            self.luca_komutlar.pop(kid, None)
+            self.luca_ham.pop(kid, None)
+            self.luca_gecmis[kid] = k
+            for eski in list(self.luca_gecmis)[:-30]:
+                del self.luca_gecmis[eski]
+            self._yaz(f"Luca komutu tamamlandı ({kid}" + (f", oturum {k['isci']}" if k.get("isci") else "") + f"): {durum}"
+                      + (f" — {str(neden)[:200]}" if neden else ""))
+        else:
+            self.luca_komutlar[kid] = k
+        self._durum_goster_luca()
+        self._durum_dosyasi_yaz(zorla=True)
+
+    def _luca_ana_kuyruga(self, kid, _is, neden):
+        """Paralel oturumda başlamamış isteği eski yola devreder: program boşalınca ana Luca oturumunda çalışır."""
+        ham = self.luca_ham.get(kid)
+        if ham is None:
+            return self._luca_komut_geri(kid, "reddedildi", neden="istek kaydı bulunamadı")
+        self.luca_ana_bekleyen.append(ham)
+        self._luca_komut_geri(kid, "bekliyor", neden=f"ana Luca oturumunda, program boşalınca ({neden})")
+
+    def _luca_ham_sirket(self, istek):
+        t = next((x for x in self.tum if x["id"] == istek.get("firma")), None)
+        return str(t["luca"]) if t and t.get("luca") else None
+
+    def _ana_luca_sirketleri(self):
+        """Havuzun o an iş vermeyeceği Luca şirketleri: ana işçinin çalıştığı firma, ana oturumda süren Luca komutunun firması ve
+        ana oturuma devredilip sırada bekleyen işlerin firmaları (aynı firmanın sonraki işi öne geçmesin)."""
+        s = {self._luca_ham_sirket(x) for x in self.luca_ana_bekleyen}
+        k = self.komut or {}
+        if k.get("tur") == "luca" and k.get("durum") == "calisiyor" and k.get("sirket_id"):
+            s.add(str(k["sirket_id"]))
+        if self.calisiyor and (self.kosu or self.toplu) and self.son_kosu_firma:
+            t = next((x for x in self.tum if x["id"] == self.son_kosu_firma), None)
+            if t and t.get("luca"):
+                s.add(str(t["luca"]))
+        s.discard(None)
+        return s
+
+    def _luca_havuz_yazisi(self):
+        h = getattr(self, "luca_havuz", None)
+        if h is None:
+            return ""
+        calisan, bekleyen = len(h.calisan), len(h.bekleyen) + len(self.luca_ana_bekleyen)
+        if not (calisan or bekleyen):
+            return ""
+        return f"  ·  Claude: {calisan} çalışıyor" + (f", {bekleyen} bekliyor" if bekleyen else "")
+
+    def _durum_goster_luca(self):
+        try:
+            self.luca_yazi.configure(text=("Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı") + self._luca_havuz_yazisi())
+        except (AttributeError, tk.TclError):
+            pass
 
     def _klasor_tanimla(self, t):
         """Firma klasörü tanımlı değilse sorar ve kaydeder; güncel firma kaydını (vazgeçilirse None) döner."""
@@ -3686,6 +3872,22 @@ class Uygulama:
                         self._yaz(f"UYARI: arayüz olayı işlenemedi ({tur}): {type(e).__name__}: {str(e)[:150]}")
                     except Exception:
                         pass
+            for _ in range(100):                    # Luca işçi havuzu (ayrı kuyruk)
+                try:
+                    tur, veri = self.luca_olaylar.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if tur == "luca_havuz":
+                        self.luca_havuz.olay(veri)
+                        self._durum_goster_luca()
+                    elif tur in ("log", "ayrinti"):
+                        self._olay_isle(tur, veri)
+                except Exception as e:
+                    try:
+                        self._yaz(f"UYARI: Luca havuzu olayı işlenemedi ({tur}): {type(e).__name__}: {str(e)[:150]}")
+                    except Exception:
+                        pass
         finally:
             self.kok.after(150, self._olaylari_isle)
 
@@ -3865,8 +4067,15 @@ class Uygulama:
     def _kapat(self):
         if self.calisiyor and self.kosu and not messagebox.askyesno("Çıkış", "İşlem sürüyor. Yine de kapatılsın mı?", parent=self.kok):
             return
+        if self.luca_havuz.yazma_suruyor() and not messagebox.askyesno(
+                "Çıkış", "Claude'un Luca'ya yazma işi sürüyor; kapatılırsa kayıt yarım kalabilir. Yine de kapatılsın mı?", parent=self.kok):
+            return
         self.isci.kapat()
+        self.luca_havuz.kapat_hepsi()
+        son = time.time() + 8
         self.isci.thread.join(timeout=8)
+        for t in self.luca_havuz.is_parcaciklari():     # toplam bekleme sınırlı (iş parçacıkları daemon; sürücü kapanınca Chrome'lar kapanır)
+            t.join(timeout=max(0.1, min(3, son + 4 - time.time())))
         try:
             KOMUT_DURUM.unlink()
         except OSError:
