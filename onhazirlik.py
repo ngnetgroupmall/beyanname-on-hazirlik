@@ -39,6 +39,7 @@ import guncelle  # noqa: E402
 import luca_havuz  # noqa: E402
 import luca_kasasi  # noqa: E402
 import pano  # noqa: E402
+import tarayici  # noqa: E402
 import totp_kasasi  # noqa: E402
 from tarayici import FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, Isci, acil_metni, kisa_sonuc  # noqa: E402
 
@@ -802,12 +803,15 @@ class LucaGirisPenceresi(tk.Toplevel):
 
         def yap():
             self.totp_is = None
-            try:
-                self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=totp_kasasi.kod(kayit), gorunur=self.gorunur_mod)
+            try:                                    # otomatik giriş / Luca havuzunun kullandığı zaman adımı yeniden gönderilmez
+                kod, bekle = tarayici.totp_adim_ayir(self._totp_adi(m, k), kayit)
+                if kod is None:                     # süresi bitmek üzere ya da kullanılmış: sonraki adım beklenir
+                    self.totp_is = self.after(int(bekle * 1000) + 300, yap)
+                    return
+                self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=kod, gorunur=self.gorunur_mod)
             except Exception:
                 self.bekle(False, "Authenticator kodu üretilemedi; kodu telefonunuzdan yazın.")
-        kalan = totp_kasasi.kalan(kayit)            # süresi bitmek üzere olan kod yolda geçersiz kalmasın: yenisi beklenir
-        self.totp_is = self.after(int((kalan + 1) * 1000) if kalan < 3 else 50, yap)
+        self.totp_is = self.after(50, yap)
 
     def _tarayici_bilgisi(self):
         """Program içi giriş kapalıyken: kısa açıklama + Luca için tarayıcı penceresini açan düğme."""
@@ -1034,7 +1038,7 @@ class GirisPenceresi(tk.Toplevel):
         b_totp.pack(side="left", padx=(14, 0))
         b_totp.bind("<Button-1>", lambda e: self._totp_tikla())
         # Authenticator (kullanıcı kararı 27.11.2026): hesabın anahtarı tanımlıysa doğrulama kodunu program üretir (pencere başına TEK deneme)
-        self.totp_kul, self.totp_denendi, self.totp_is = None, False, None
+        self.totp_kul, self.totp_deneme, self.totp_is = None, 0, None
         self.sakla = tk.BooleanVar(value=True)
         self.kul = self.sifre = self.kod = self.dogrulama = None
         self._adim1()
@@ -1107,6 +1111,7 @@ class GirisPenceresi(tk.Toplevel):
         if self.dogrulama is not None:              # 2. adımdayken form başa döndü
             self.dogrulama = None
             self._totp_iptal()
+            self.totp_deneme = 0                    # yeni girişte Authenticator yeniden otomatik (kullanılan adım tekrar gönderilmez)
             self._adim1()
         try:
             self.resim = tk.PhotoImage(data=base64.b64encode(png))
@@ -1137,7 +1142,8 @@ class GirisPenceresi(tk.Toplevel):
         self.uyg.isci.gonder("giris_yap", kul_adi=kul, sifre=sifre, captcha=kod)
 
     # ---- 2. adım: doğrulama kodu (E-Mükellef isterse)
-    def kod_adimi(self, mesaj):
+    def kod_adimi(self, mesaj, tekrar=False):
+        """tekrar=True: gönderilen kod açıkça reddedildi (site hâlâ kod istiyor)."""
         self._sakla()                               # e-posta/şifre kabul edildi
         self._temizle()
         g = self.govde
@@ -1151,9 +1157,12 @@ class GirisPenceresi(tk.Toplevel):
         b.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(10, 0))
         self.b_giris = b.d
         self.b_yenile = None
-        self.bekle(False, "")
+        self.bekle(False, mesaj if tekrar else "")
         self.dogrulama.focus_set()
-        self._totp_gonder()                         # anahtar tanımlıysa kodu program yazar (bir kez); kabul edilmezse kullanıcı yazar
+        if self.totp_kul and totp_kasasi.oku(self._totp_adi(self.totp_kul)) is None:
+            self.mesaj.configure(text="İpucu: aşağıdaki 'Authenticator anahtarı' bağlantısından anahtarı bir kez tanımlarsanız bu kodu "
+                                      "program kendisi yazar.", fg=R["gri"])
+        self._totp_gonder(tekrar)                   # anahtar tanımlıysa kodu program yazar (en çok 2 kez); olmazsa kullanıcı yazar
 
     # ---- Authenticator (TOTP)
     @staticmethod
@@ -1188,27 +1197,34 @@ class GirisPenceresi(tk.Toplevel):
         except tk.TclError:
             return
         if p.degisti and self.dogrulama is not None:
-            self.totp_denendi = False               # kod adımında tanımlandı: yeni anahtarla bir kez denenir
+            self.totp_deneme = 0                    # kod adımında tanımlandı: yeni anahtarla yeniden denenir
             self._totp_gonder()
 
-    def _totp_gonder(self):
-        """Authenticator kodunu kayıtlı anahtardan üretip gönderir (pencere başına TEK deneme; anahtar ve kod günlüğe yazılmaz)."""
-        if self.totp_denendi or self.dogrulama is None or not self.totp_kul or self.bekliyor:
+    def _totp_gonder(self, tekrar=False):
+        """Authenticator kodunu kayıtlı anahtardan üretip gönderir. İlk kod adımında bir kez; kod AÇIKÇA reddedilirse (tekrar) bir kez
+        daha, bir sonraki zaman adımının koduyla (aynı kod iki kez gönderilmez). Belirsiz sonuçta yeniden gönderilmez. Anahtar ve kod
+        günlüğe yazılmaz."""
+        if self.dogrulama is None or not self.totp_kul or self.bekliyor:
+            return
+        if not ((self.totp_deneme == 0 and not tekrar) or (self.totp_deneme == 1 and tekrar)):
             return
         kayit = totp_kasasi.oku(self._totp_adi(self.totp_kul))
         if kayit is None:
             return
-        self.totp_denendi = True                    # zamanlayıcıdan ÖNCE: form yenilense de ikinci kez denenmez
-        self.bekle(True, "Authenticator kodu gönderiliyor…")
+        self.totp_deneme += 1                       # zamanlayıcıdan ÖNCE: form yenilense de aynı deneme ikinci kez yapılmaz
+        self.bekle(True, "Authenticator kodu gönderiliyor…" if self.totp_deneme == 1 else "İlk kod kabul edilmedi; yeni kod bekleniyor…")
 
         def yap():
             self.totp_is = None
-            try:
-                self.uyg.isci.gonder("giris_kod", kod=totp_kasasi.kod(kayit))
+            try:                                    # hesap başına kullanılan zaman adımı ortak kayıtta: aynı kod iki kez gitmez
+                kod, bekle = tarayici.totp_adim_ayir(self._totp_adi(self.totp_kul), kayit)
+                if kod is None:
+                    self.totp_is = self.after(int(bekle * 1000) + 400, yap)     # sonraki zaman adımı beklenir
+                    return
+                self.uyg.isci.gonder("giris_kod", kod=kod)
             except Exception:
                 self.bekle(False, "Authenticator kodu üretilemedi; kodu telefonunuzdan yazın.")
-        kalan = totp_kasasi.kalan(kayit)            # süresi bitmek üzere olan kod yolda geçersiz kalmasın: yenisi beklenir
-        self.totp_is = self.after(int((kalan + 1) * 1000) if kalan < 3 else 50, yap)
+        self.totp_is = self.after(50, yap)
 
     def _dogrula(self):
         kod = self.dogrulama.get().strip()
@@ -1458,6 +1474,9 @@ class Uygulama:
         self.luca = None                            # Luca oturumu (None: bakılmadı, False: giriş yok, True: bağlı)
         self.luca_p = None                          # açık Luca giriş penceresi
         self.luca_elle = None                       # görünür tarayıcıda Luca'ya elle giriş bekleniyor (True ya da sonra çağrılacak işlev)
+        self.luca_oto_iste = False                  # Luca'ya otomatik giriş istendi (açılışta / oturum düşünce); _saniye_isle uygun anda gönderir
+        self.luca_oto_kuyrukta = False
+        self.luca_oto_son = 0.0                     # son otomatik giriş denemesinin bitişi (denemeler arası en az 20 dk)
         self.luca_firmalar = [tuple(x) for x in json_oku(LUCA_FIRMA_ONBELLEK, {}).get("liste", []) if isinstance(x, list) and len(x) == 2]
         self.son_kosu_firma = None                  # son çalıştırmanın firma no'su ("tekrar"da Luca eşlemesi aktarımı için)
         self.giris_p = None
@@ -1547,10 +1566,42 @@ class Uygulama:
             kok.after(400, self._ilk_acilis)
 
     def _ilk_acilis(self):
-        """Kayıt klasörü yoksa önce o sorulur (giriş penceresiyle üst üste binmesin), sonra tarayıcı arka planda açılır."""
+        """Kayıt klasörü yoksa önce o sorulur (giriş penceresiyle üst üste binmesin), sonra tarayıcı arka planda açılır.
+        Luca'ya otomatik giriş açıksa (kayıtlı bilgi + Authenticator) tarayıcı baştan ekran dışı açılır ve Luca'ya da girilir;
+        E-Mükellef güvenlik kodu (captcha) gerekiyorsa Luca girişi o pencere kapanınca başlar."""
         if not self._kok_var():
             self._kok_gerekli()
-        self.isci.gonder("tarayici_ac", gorunur=False)
+        if self._luca_oto_acik():
+            self.luca_oto_iste = True
+            self.isci.gonder("tarayici_ac", gorunur=False, ekran_disi=True)
+        else:
+            self.isci.gonder("tarayici_ac", gorunur=False)
+
+    def _luca_oto_acik(self):
+        return self.ayarlar.get("luca_oto_giris", True) is not False and tarayici.luca_oto_mumkun()
+
+    def _luca_oto_bak(self):
+        """Saniyede bir: Luca'ya otomatik giriş istendiyse ve şimdi uygunsa (boşta, giriş penceresi yok, kullanıcı yakın zamanda etkin,
+        son denemeden 20 dk geçmiş, otomatik giriş durdurulmamış) görevi BİR kez gönderir."""
+        if not self.luca_oto_iste or self.luca_oto_kuyrukta:
+            return
+        if self.luca is True or not self._luca_oto_acik():
+            self.luca_oto_iste = False
+            return
+        if tarayici.LUCA_OTO["dur"]:
+            self.luca_oto_iste = False
+            self._yaz(f"Luca'ya otomatik giriş durduruldu ({tarayici.LUCA_OTO['dur']}); Luca'ya 'Luca girişi' ile elle girin.")
+            return
+        if (self.calisiyor or self.kosu or self.beyan_kosu or self.toplu or not self._isci_bos()
+                or (self.giris_p is not None and not getattr(self.isci, "ekran_disi", False))   # E-Mükellef girişi beklenirken de girilir (tarayıcı yeniden açılmadan)
+                or self.luca_p is not None or self.luca_elle or (self.gorunur and self.emk is not True) or self.kok_soruluyor
+                or self.luca is None):
+            return
+        if time.time() - self.son_etkinlik >= OTURUM_SAAT * 3600 or time.time() - self.luca_oto_son < 20 * 60:
+            return
+        self.luca_oto_iste = False
+        self.luca_oto_kuyrukta = True
+        self.isci.gonder("luca_oto_giris")
 
     # ------------------------------------------------------------ kayıt klasörü (firma klasörlerinin ana klasörü)
     def _kok_var(self):
@@ -1716,6 +1767,11 @@ class Uygulama:
                          state="normal" if self.emk is True else "disabled")
         menu.add_checkbutton(label="Luca yazma izni (Claude: fiş girme/düzeltme)", command=self._luca_yazma_degistir,
                              variable=self._luca_yazma_degiskeni())
+        if not hasattr(self, "luca_oto_v"):
+            self.luca_oto_v = tk.BooleanVar()
+        self.luca_oto_v.set(self.ayarlar.get("luca_oto_giris", True) is not False)
+        menu.add_checkbutton(label="Luca'ya otomatik giriş (açılışta ve oturum düşünce)", variable=self.luca_oto_v,
+                             command=self._luca_oto_degistir)
         alt = tk.Menu(menu, tearoff=0)
         if not hasattr(self, "luca_isci_v"):
             self.luca_isci_v = tk.IntVar()
@@ -1774,6 +1830,22 @@ class Uygulama:
             return
         self._yaz("Luca yazma izni AÇILDI: Claude komut.py ile Luca'da fiş girebilir/düzeltebilir." if acik
                   else "Luca yazma izni kapatıldı: Claude Luca'da yalnız okuyabilir.")
+
+    def _luca_oto_degistir(self):
+        acik = bool(self.luca_oto_v.get())
+        try:
+            self.ayarlar = ayar.ayar_yaz(luca_oto_giris=None if acik else False)
+        except (RuntimeError, OSError) as e:
+            self.luca_oto_v.set(not acik)
+            self._yaz(f"UYARI: ayar kaydedilemedi ({e})")
+            return
+        if acik and not tarayici.luca_oto_mumkun():
+            self._yaz("Luca'ya otomatik giriş açıldı, ancak kayıtlı Luca bilgisi ya da Authenticator anahtarı yok: Luca giriş "
+                      "penceresinde bilgileri kaydedip anahtarı tanımlayın.")
+        else:
+            self._yaz("Luca'ya otomatik giriş " + ("açıldı." if acik else "kapatıldı."))
+        if acik:                                    # durdurma nedeni ve 20 dk bekleme korunur (aynı parola hemen yeniden gönderilmesin)
+            self.luca_oto_iste = self.luca is not True
 
     def _luca_isci_degistir(self):
         n = int(self.luca_isci_v.get())
@@ -2372,6 +2444,7 @@ class Uygulama:
         if self.kosu and self.kosu_baslangic:
             s = int(time.time() - self.kosu_baslangic)
             self.il_sure.configure(text=f"geçen süre {s // 60:02d}:{s % 60:02d}")
+        self._luca_oto_bak()
         # arka plan giriş denetimi: 5 dk'da bir (durum göstergesi; oturum da açık kalır). Görünür tarayıcıda elle giriş beklenirken 5 sn.
         # Güvenlik: programda OTURUM_SAAT saattir işlem yapılmadıysa denetim durur; oturum E-Mükellef'in kendi süresiyle kapanır.
         aralik = 5 if (self.gorunur and (self.emk is False or (self.luca_elle and self.luca is not True))) else 300
@@ -4021,11 +4094,17 @@ class Uygulama:
         elif tur == "giris_formu" and self.giris_p is not None:
             self.giris_p.captcha_goster(veri["captcha"], veri.get("mesaj", ""))
         elif tur == "giris_kod" and self.giris_p is not None:
-            self.giris_p.kod_adimi(veri.get("mesaj", ""))
+            self.giris_p.kod_adimi(veri.get("mesaj", ""), tekrar=bool(veri.get("tekrar")))
+        elif tur == "luca_oto_sonuc":
+            self.luca_oto_kuyrukta = False
+            self.luca_oto_son = time.time()
         elif tur == "giris_sonuc" and self.giris_p is not None:
             self.giris_p.sonuc(veri)
-        elif tur == "luca_giris_sonuc" and self.luca_p is not None:
-            self.luca_p.sonuc(veri)
+        elif tur == "luca_giris_sonuc":
+            if veri.get("durum") == "tamam":        # elle başarılı giriş (pencere önceki durum olayıyla kapanmış olabilir)
+                tarayici.luca_oto_sifirla()
+            if self.luca_p is not None:
+                self.luca_p.sonuc(veri)
         elif tur == "luca_giris_dogrulama" and self.luca_p is not None:
             self.luca_p.dogrulama_goster(veri["resim"], veri.get("mesaj", ""), bool(veri.get("iki_asamali")))
         elif tur == "luca_firmalar" and veri:
@@ -4047,8 +4126,11 @@ class Uygulama:
             self.kok.after(300, sonra)
 
     def _durum_olayi(self, veri):
+        onceki_luca = self.luca
         self.emk, self.gorunur = veri.get("emukellef"), bool(veri.get("gorunur"))
         self.luca = veri.get("luca")
+        if onceki_luca is True and self.luca is False:          # Luca oturumu düştü: uygun anda otomatik yeniden giriş
+            self.luca_oto_iste = True
         self.son_kontrol = time.time()
         self._durum_goster()
         if self.luca is True:

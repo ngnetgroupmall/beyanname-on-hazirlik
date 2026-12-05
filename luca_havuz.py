@@ -18,7 +18,6 @@ Havuz yöneticisi (LucaHavuzu) arayüz iş parçacığında yaşar; işçiler Tk
 """
 import os
 import queue
-import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -40,9 +39,11 @@ CANLI_TUT = 240
 KUYRUK_SINIRI = 20
 YUVA_CEZA, HAVUZ_CEZA = 10 * 60, 15 * 60
 
-GIRIS_KILIDI = threading.Lock()
-_TOTP_KILIDI = threading.Lock()
-_TOTP_KULLANILAN = {}                               # hesap adı -> son kullanılan zaman adımı
+# Giriş kilidi, Authenticator adım kaydı ve otomatik giriş durumu ana işçiyle ortaktır (tarayici.py)
+GIRIS_KILIDI = tarayici.GIRIS_KILIDI
+_TOTP_KULLANILAN = tarayici._TOTP_KULLANILAN
+_totp_kod = tarayici._totp_kod
+GirisYapilamadi = tarayici.GirisYapilamadi
 
 
 def isci_sayisi():
@@ -51,25 +52,6 @@ def isci_sayisi():
     except (TypeError, ValueError, OSError):
         n = VARSAYILAN
     return max(0, min(TAVAN, n))
-
-
-def _totp_kod(ad, kayit, iptal):
-    """Bu hesapta havuzun henüz kullanmadığı bir zaman adımının kodu; gerekirse sonraki adımı bekler (kod gönderim anında üretilir)."""
-    while True:
-        with _TOTP_KILIDI:
-            simdi = time.time()
-            adim = int(simdi // kayit["sure"])
-            kalan = totp_kasasi.kalan(kayit, simdi)
-            if _TOTP_KULLANILAN.get(ad) != adim and kalan >= 3:
-                _TOTP_KULLANILAN[ad] = adim
-                return totp_kasasi.kod(kayit, simdi)
-        if iptal():
-            raise tarayici.Iptal()
-        time.sleep(min(kalan + 0.3, 31))
-
-
-class GirisYapilamadi(Exception):
-    pass
 
 
 class LucaIsci(tarayici.Isci):
@@ -129,37 +111,8 @@ class LucaIsci(tarayici.Isci):
         if not self._acik_mi():
             self._tarayici_kapat()
             self._tarayici_baslat(False, ekran_disi=True)
-        if self._luca_kontrol():
-            return
-        if luca.portal_sayfasi(self.ctx) is not None and self._luca_paketi_dene():
-            return
-        m, k, pr = luca_kasasi.oku()
-        if not pr:
-            raise GirisYapilamadi("kayıtlı Luca giriş bilgisi yok (programın Luca giriş penceresinde bilgileri kaydedin)")
-        gizli = (m, k, pr)
-        with GIRIS_KILIDI:
-            self._log("Luca oturumu açılıyor…")
-            durum, mesaj = luca.giris_yap(self.ctx, m, k, pr)
-            deneme = 0
-            while durum == "dogrulama":
-                if not (isinstance(mesaj, dict) and mesaj.get("iki_asamali")):
-                    raise GirisYapilamadi("Luca resimli güvenlik kodu istiyor; paralel oturum açılamadı")
-                ad = totp_kasasi.hesap_adi("luca", m, k)
-                kayit = totp_kasasi.oku(ad)
-                if kayit is None:
-                    raise GirisYapilamadi("bu Luca hesabının Authenticator anahtarı programda kayıtlı değil")
-                if deneme >= 2:
-                    raise GirisYapilamadi("Authenticator kodu kabul edilmedi")
-                deneme += 1
-                durum, mesaj = luca.giris_kod(self.ctx, m, k, pr, _totp_kod(ad, kayit, self._iptal_mi))
-            if durum != "tamam":
-                raise GirisYapilamadi(f"Luca girişi {durum}: " + luca._ayikla(str(mesaj)[:200], gizli))
-            self._on_kaydet()
-            luca.uygulama_ac(self.ctx, gunluk=self._log)
-        self._ekran_disi_denetle()
-        if not self._luca_kontrol():
-            raise GirisYapilamadi("Luca açıldı ama oturum doğrulanamadı")
-        self._log("Luca oturumu açıldı.")
+        self._luca_oto_oturum()                     # tarayici.Isci: ana işçiyle aynı giriş yolu (kilit, TOTP adımı, durdurma)
+        self._log("Luca oturumu hazır.")
 
     def _fazla_pencereleri_kapat(self):
         """Firma değişirken önceki firmanın açılır pencereleri kapanır (yanlış pencerede iş yapılmasın)."""
@@ -231,6 +184,8 @@ class LucaHavuzu:
             return False, "paralel Luca oturumu kapalı (Ayarlar)"
         if time.time() < self.kapali_kadar:
             return False, self.kapali_neden
+        if tarayici.LUCA_OTO["dur"]:
+            return False, f"otomatik Luca girişi durduruldu ({tarayici.LUCA_OTO['dur']})"
         m, k, pr = luca_kasasi.oku()
         if not pr:
             return False, "kayıtlı Luca giriş bilgisi yok"

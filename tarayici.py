@@ -32,9 +32,11 @@ import firma_bilgi
 import kdv_kar
 import luca
 import luca_islem
+import luca_kasasi
 import luca_sorgu
 import ozet
 import takip
+import totp_kasasi
 
 PROFIL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "chrome-profil"
 
@@ -96,6 +98,68 @@ class Iptal(Exception):
 
 class LucaOturumYok(Exception):
     """Luca penceresi/oturumu yok ya da çalışma sırasında düştü."""
+
+
+# ---------------------------------------------------------------- Luca'ya otomatik giriş (05.12.2026, kullanıcı isteği)
+# Kayıtlı Luca bilgisi (luca_kasasi) + Authenticator anahtarı (totp_kasasi) ile ana işçi (açılışta / oturum düşünce) ve Luca işçi
+# havuzu (luca_havuz.py) aynı yoldan girer. Hesap kilitlenmesin diye: girişler sıralı (GIRIS_KILIDI), her Authenticator kodu
+# daha önce kullanılmamış bir zaman adımından, parola reddi / resimli kod / 2 kod reddi otomatik girişi kalıcı durdurur
+# (LUCA_OTO["dur"]; programdan elle başarılı Luca girişi sıfırlar), altyapı hatası art arda 2 kez olursa da durur.
+class GirisYapilamadi(Exception):
+    """Otomatik Luca girişi yapılamadı (metinde giriş bilgisi yok)."""
+
+
+GIRIS_KILIDI = threading.Lock()
+_TOTP_KILIDI = threading.Lock()
+_TOTP_KULLANILAN = {}                               # hesap adı -> son kullanılan zaman adımı (ana işçi, havuz ve giriş penceresi ortak)
+LUCA_OTO = {"dur": None, "hata": 0}
+_LUCA_OTO_KILIDI = threading.Lock()
+
+
+def _totp_kod(ad, kayit, iptal):
+    """Bu hesapta henüz kullanılmamış bir zaman adımının kodu; gerekirse sonraki adımı bekler (kod gönderim anında üretilir)."""
+    while True:
+        kod, bekle = totp_adim_ayir(ad, kayit)
+        if kod is not None:
+            return kod
+        if iptal():
+            raise Iptal()
+        time.sleep(min(bekle + 0.3, 31))
+
+
+def totp_adim_ayir(ad, kayit):
+    """Beklemeden: kullanılmamış ve bitmek üzere olmayan adım varsa (kod, 0) — adım kullanıldı sayılır; yoksa (None, beklenecek sn)."""
+    with _TOTP_KILIDI:
+        simdi = time.time()
+        adim = int(simdi // kayit["sure"])
+        kalan = totp_kasasi.kalan(kayit, simdi)
+        if adim > _TOTP_KULLANILAN.get(ad, -1) and kalan >= 3:    # yalnız daha ileri adım (saat geri alınsa da kod tekrarlanmaz)
+            _TOTP_KULLANILAN[ad] = adim
+            return totp_kasasi.kod(kayit, simdi), 0
+        return None, kalan
+
+
+def luca_oto_mumkun():
+    """Otomatik Luca girişi için kayıtlı parola ve o hesabın Authenticator anahtarı var mı."""
+    try:
+        m, k, pr = luca_kasasi.oku()
+        return bool(pr) and totp_kasasi.oku(totp_kasasi.hesap_adi("luca", m, k)) is not None
+    except Exception:
+        return False
+
+
+def luca_oto_sifirla():
+    """Programdan elle başarılı Luca girişi: otomatik giriş yeniden serbest."""
+    with _LUCA_OTO_KILIDI:
+        LUCA_OTO.update(dur=None, hata=0)
+
+
+def _luca_oto_hata(neden, kalici=False):
+    with _LUCA_OTO_KILIDI:
+        LUCA_OTO["hata"] += 1
+        if kalici or LUCA_OTO["hata"] >= 2:
+            LUCA_OTO["dur"] = neden
+    return GirisYapilamadi(neden)
 
 
 def hizmet(anahtar):
@@ -309,6 +373,7 @@ class Isci:
         self.ctx = None
         self.gorunur = False                        # tarayıcı penceresi görünür mü (varsayılan: arka planda)
         self.ekran_disi = False                     # gerçek pencere ama ekranın dışında (Luca için; kullanıcı görmez)
+        self.ekran_disi_tercih = False              # Luca kullanılıyor: tarayıcı (yeniden) açılırken gizli değil ekran dışı açılır
         self._tasinan = set()                       # ekran dışına taşınmış Chrome pencere numaraları (CDP windowId)
         self._on, self._on_zaman = None, 0.0        # Chrome öne geçmeden önce öndeki pencere ve kaydedildiği an (odağı geri vermek için)
         self.oturum = None                          # son bilinen E-Mükellef giriş durumu
@@ -368,7 +433,7 @@ class Isci:
                     except Iptal:
                         self._log("İşlem iptal edildi.")
                     except Exception as e:
-                        if gorev.startswith("giris_y") or gorev in ("giris_kod", "luca_giris"):   # giriş bilgisi içerebilir: ayrıntı yazılmaz
+                        if gorev.startswith("giris_y") or gorev in ("giris_kod", "luca_giris", "luca_oto_giris"):   # giriş bilgisi içerebilir: ayrıntı yazılmaz
                             self._log(f"HATA ({gorev}): {type(e).__name__}")
                         else:
                             self._log(f"HATA ({gorev}): {str(e).splitlines()[0]}")
@@ -395,6 +460,7 @@ class Isci:
         ekran_disi=True (27.11.2026): gerçek Chrome penceresi ama ekranın dışında — Luca paketi gizli (headless) tarayıcıda
         ssoGiris 500 veriyor; tarayıcı kimliği değiştirilmeden Luca'yı kullanıcıya pencere göstermeden açmanın yolu bu."""
         self.profil.mkdir(parents=True, exist_ok=True)
+        ekran_disi = ekran_disi or (self.ekran_disi_tercih and not gorunur)     # Luca gizli tarayıcıda açılmıyor
         try:
             if ekran_disi and not gorunur:
                 self._on_kaydet()                   # Chrome açılırken öne geçer: odak sonra bu pencereye geri verilir
@@ -543,9 +609,12 @@ class Isci:
             self._tarayici_kapat()
             return False
 
-    def _g_tarayici_ac(self, gorunur=False, hizmet_adi="emukellef"):
+    def _g_tarayici_ac(self, gorunur=False, hizmet_adi="emukellef", ekran_disi=False):
+        if ekran_disi:                              # açılışta Luca'ya otomatik girilecek: baştan ekran dışı (sonra yeniden başlatılmaz)
+            self.ekran_disi_tercih = True
         acik = self._acik_mi()
-        if acik and self.gorunur != gorunur:        # mod değişimi: aynı profil iki kez açılamaz, önce kapat
+        if acik and (self.gorunur != gorunur or (not gorunur and self.ekran_disi_tercih and not self.ekran_disi)):
+            # mod değişimi: aynı profil iki kez açılamaz, önce kapat
             if self.luca:
                 self._log("Not: tarayıcı yeniden açıldığı için Luca oturumu kapanır; Luca sorgusu için yeniden giriş yapılır.")
             self._tarayici_kapat()
@@ -654,6 +723,92 @@ class Isci:
         finally:
             self._ekran_disi_denetle()
 
+    def _luca_oto_oturum(self):
+        """Açık tarayıcıda Luca oturumu yoksa kayıtlı bilgi + Authenticator ile girer; olmazsa GirisYapilamadi (ana işçi ve havuz ortak)."""
+        if self._luca_kontrol():
+            return
+        if luca.portal_sayfasi(self.ctx) is not None and self._luca_paketi_dene():
+            return
+        if LUCA_OTO["dur"]:
+            raise GirisYapilamadi(f"otomatik Luca girişi durduruldu ({LUCA_OTO['dur']}); programdan 'Luca girişi' ile elle girin")
+        m, k, pr = luca_kasasi.oku()
+        if not pr:
+            raise GirisYapilamadi("kayıtlı Luca giriş bilgisi yok (programın Luca giriş penceresinde bilgileri kaydedin)")
+        gizli = (m, k, pr)
+        with GIRIS_KILIDI:
+            if self._iptal_mi():
+                raise Iptal()
+            if LUCA_OTO["dur"]:                     # kilit beklenirken başka giriş durdurmuş olabilir
+                raise GirisYapilamadi(f"otomatik Luca girişi durduruldu ({LUCA_OTO['dur']})")
+            self._log("Luca oturumu açılıyor (otomatik)…")
+            try:
+                self._luca_oto_gonder(m, k, pr, gizli)
+            except (GirisYapilamadi, Iptal):
+                raise
+            except Exception as e:                  # giriş gönderildikten sonra tarayıcı hatası: ortak sayaçta BİR kez sayılır
+                ilk = str(e).splitlines()[0][:160] if str(e) else ""
+                raise _luca_oto_hata(f"{type(e).__name__}: " + luca._ayikla(ilk, gizli)) from None
+        self._ekran_disi_denetle()
+        if not self._luca_kontrol():
+            raise _luca_oto_hata("Luca açıldı ama oturum doğrulanamadı")
+        with _LUCA_OTO_KILIDI:
+            LUCA_OTO["hata"] = 0
+
+    def _luca_oto_gonder(self, m, k, pr, gizli):
+        """GIRIS_KILIDI altında çağrılır: giriş formu + Authenticator + paket açma."""
+        durum, mesaj = luca.giris_yap(self.ctx, m, k, pr)
+        deneme = 0
+        while durum == "dogrulama":
+            if not (isinstance(mesaj, dict) and mesaj.get("iki_asamali")):
+                raise _luca_oto_hata("Luca resimli güvenlik kodu istiyor", kalici=True)
+            ad = totp_kasasi.hesap_adi("luca", m, k)
+            kayit = totp_kasasi.oku(ad)
+            if kayit is None:
+                raise _luca_oto_hata("Luca Authenticator anahtarı kayıtlı değil", kalici=True)
+            if deneme >= 2:
+                raise _luca_oto_hata("Authenticator kodu iki kez kabul edilmedi", kalici=True)
+            deneme += 1
+            kod = _totp_kod(ad, kayit, self._iptal_mi)
+            if self._iptal_mi():
+                raise Iptal()
+            durum, mesaj = luca.giris_kod(self.ctx, m, k, pr, kod, yeniden_baslat=False)
+        if durum in ("hata", "robot"):
+            raise _luca_oto_hata("Luca girişi kabul edilmedi: " + luca._ayikla(str(mesaj)[:160], gizli), kalici=True)
+        if durum != "tamam":
+            raise _luca_oto_hata(f"Luca girişi {durum}: " + luca._ayikla(str(mesaj)[:160], gizli))
+        self._on_kaydet()
+        luca.uygulama_ac(self.ctx, gunluk=self._log)
+
+    def _g_luca_oto_giris(self):
+        """Açılışta / oturum düşünce: kayıtlı bilgi + Authenticator ile Luca'ya otomatik giriş. Sonuç 'luca_oto_sonuc' olayıyla."""
+        durum, mesaj = "tamam", ""
+        try:
+            if not self._luca_kontrol():
+                if not self._acik_mi() or not (self.gorunur or self.ekran_disi):
+                    self._tarayici_kapat()          # gizli (headless) tarayıcıda Luca açılmıyor: ekran dışı gerçek pencere
+                    self.ekran_disi_tercih = True
+                    self._tarayici_baslat(False, ekran_disi=True)
+                self._luca_oto_oturum()
+                self._log("Luca: otomatik giriş yapıldı.")
+        except Iptal:
+            durum, mesaj = "hata", "iptal edildi"
+        except GirisYapilamadi as e:
+            durum, mesaj = "hata", str(e)
+        except Exception as e:
+            ilk = str(e).splitlines()[0][:200] if str(e) else ""
+            durum = "hata"
+            mesaj = str(_luca_oto_hata(f"{type(e).__name__}: " + luca._ayikla(ilk, tuple(x for x in luca_kasasi.oku() if x))))
+        finally:
+            try:
+                self._ekran_disi_denetle()
+            except Exception:
+                pass
+            self._luca_guncelle(sessiz=True)
+            self._durum_bildir()
+        if durum != "tamam":
+            self._log(f"Luca otomatik girişi yapılamadı: {mesaj}")
+        self._olay("luca_oto_sonuc", {"durum": durum, "mesaj": mesaj, "durdu": LUCA_OTO["dur"]})
+
     def _g_luca_giris(self, musteri_no, kullanici, parola, kod=None, gorunur=False):
         """gorunur=False (27.11.2026): giriş önce arka plandaki (gizli) tarayıcıda denenir — 19.11'deki 'gizli tarayıcıda paket 500'
         bulgusu girişin fill() ile yapılmasından olabilir. Paket açılmazsa sonuçta 'gizli_basarisiz' döner; arayüz görünür pencerede
@@ -667,6 +822,7 @@ class Isci:
                 self._log("Luca girişi için tarayıcı penceresi açıldı.")
             elif not gorunur and (not self._acik_mi() or not (self.gorunur or self.ekran_disi)):
                 self._tarayici_kapat()              # gizli (headless) tarayıcıda Luca paketi açılmıyor: ekran dışı gerçek pencere
+                self.ekran_disi_tercih = True
                 self._tarayici_baslat(False, ekran_disi=True)
                 self._log("Luca girişi için tarayıcı arka planda açıldı (pencere ekranın dışında).")
             if self._luca_kontrol():
@@ -881,7 +1037,8 @@ class Isci:
         else:                                       # hata / belirsiz
             d = sayfa.evaluate(self._FORM_DURUMU, self.FORM)
             if d["kod"] and not d["giris"]:         # hâlâ doğrulama kodu adımında
-                self._olay("giris_kod", {"mesaj": mesaj})
+                red = durum == "hata" and bool(re.search(r"kod|do[gğ]rulama|hatal|ge[cç]ersiz|yanl[ıi][sş]", str(mesaj), re.I))
+                self._olay("giris_kod", {"mesaj": mesaj, "tekrar": red})   # tekrar: kod açıkça reddedildi
                 return
             if durum == "hata" and d["giris"]:      # giriş formu duruyor; site captcha'yı yeniledi
                 try:

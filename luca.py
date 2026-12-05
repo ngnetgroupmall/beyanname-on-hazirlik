@@ -340,8 +340,9 @@ def giris_yap(ctx, musteri_no, kullanici, parola, bekle_sn=45):
     return _gonder_ve_bekle(pg, (musteri_no, kullanici, parola), bekle_sn)
 
 
-def giris_kod(ctx, musteri_no, kullanici, parola, kod, bekle_sn=45):
-    """Luca'nın istediği kodu (kullanıcının yazdığı) forma yazıp gönderir; dönüş giris_yap ile aynıdır."""
+def giris_kod(ctx, musteri_no, kullanici, parola, kod, bekle_sn=45, yeniden_baslat=True):
+    """Luca'nın istediği kodu (kullanıcının yazdığı) forma yazıp gönderir; dönüş giris_yap ile aynıdır.
+    yeniden_baslat=False (otomatik giriş): form başa döndüyse parola yeniden gönderilmez, 'belirsiz' döner."""
     pg = _giris_sayfasi(ctx)
     if urlparse(pg.url).path.split(";")[0] == PORTAL_YOLU:
         return "tamam", ""
@@ -351,6 +352,8 @@ def giris_kod(ctx, musteri_no, kullanici, parola, kod, bekle_sn=45):
         yapi = None
     ek = _ek_girdiler(yapi) if yapi else []
     if not ek:                                       # form başa dönmüş: baştan başlanır (yeni kod istenir)
+        if not yeniden_baslat:
+            return "belirsiz", "Luca doğrulama formu başa döndü"
         return giris_yap(ctx, musteri_no, kullanici, parola, bekle_sn)
     if not pg.url.startswith(LUCA_GIRIS.split("/LUCASSO/")[0] + "/"):
         raise LucaHatasi("Luca giriş sayfası beklenen adreste değil; kod gönderilmedi.")
