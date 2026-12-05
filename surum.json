@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.5.3",
+  "surum": "2026.12.5.4",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "769d8fbb6ee41b09ece465ddceeb2ea4b0de88ec31bf57676113c7eaebed3ec9",
@@ -13,18 +13,20 @@
     "giris_kasasi.py": "dd5548bc6b2a7a4ced92f51935a90c00cbe9337cd1161f01a20afeae20bea992",
     "guncelle.py": "71b75433c720904cf041ca7a1a08ee4b72305696ae622aee2736ba4566fcb27c",
     "kdv_kar.py": "4a9e8a94b32a2acaf8bc6c18930bc536fb832f400c0fc1e6f10e2048b29719e9",
-    "komut.py": "1794f3dae41b62b10e1fe4fbbbeac955810f625b0f4f6890dbf3651e4e8fcb0d",
+    "komut.py": "7783fb76318a087d3b0a76359d30cdfac71997ec18bab89c3cde6fd5a0e3b888",
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",
     "luca.py": "9cb3e21c640c413627c660ee41428efc53b13a1c2ee9ee57151a52c287b411a9",
     "luca_havuz.py": "e962ce942b91255106315571e4b290881e5659d5aacfb065d8a813831ade6b87",
     "luca_islem.py": "c73960fa5fa43da1fa0081296a9f290ec1c271c4ae1aa1afa6e331fc45f4b005",
     "luca_kasasi.py": "da66957edfd8a6918e3189863564956b232fc1315d6823acecc538c0b8241d3b",
     "luca_sorgu.py": "15ecc2faaf847b3b2fed73c072e9c054eb888a09e097a2e71c70d3261afed678",
-    "onhazirlik.py": "6d00d99d49ec2608bc0bc231c787e9fccc910708e7cc962ae0d51115e8cad196",
+    "mihsap.py": "b4c4000a918d7634ef3a95673226ab5524a95f52171158c5d3ae955cdde42703",
+    "mihsap_kasasi.py": "7e21527e4f93da58515fe2524f9410e876615c00a998a51e64b5b87c3cdfdfb7",
+    "onhazirlik.py": "7ffc624a81fe76d24d617d854723eedc82bcbf960e6160e6b406bb2837240bc3",
     "ozet.py": "e429b249b384e3166031b904a0a5ae64bb38d7c401dc51d57a7c66b56cf2021e",
     "pano.py": "97521092865cfc92d14d12bbd7552ca3ef914b327102310174f33d19a1ff8d97",
     "takip.py": "80217c157211e356208b7eddab081347cb8ac3dcd042c47562d9f4ae0151a4a7",
-    "tarayici.py": "5144863b55c64be5fdabf2212c1e41f57056c4ae653b3dc4d2210753288234d4",
+    "tarayici.py": "5e28eb7b761191894d0397d7eac37f26f34d522033cc51228ddf83e16b5c39ba",
     "totp_kasasi.py": "7074b874e16e873df6033c1cdc5e1ff1717ed8967f7bce63b904a2745dbf01ee"
   }
 }

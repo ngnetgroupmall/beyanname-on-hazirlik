@@ -160,9 +160,9 @@ def k_ac(a):
 
 def k_sorgular(a):
     sys.path.insert(0, str(KLASOR))
-    from tarayici import LUCA_SORGULARI, SORGULAR
+    from tarayici import LUCA_SORGULARI, MIHSAP_SORGULARI, SORGULAR
     for k, ad in SORGULAR:
-        yaz(f"{k:16} {ad}" + ("   [Luca]" if k in LUCA_SORGULARI else ""))
+        yaz(f"{k:16} {ad}" + ("   [Luca]" if k in LUCA_SORGULARI else "   [Mihsap]" if k in MIHSAP_SORGULARI else ""))
     return 0
 
 

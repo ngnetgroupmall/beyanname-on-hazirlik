@@ -34,6 +34,8 @@ import luca
 import luca_islem
 import luca_kasasi
 import luca_sorgu
+import mihsap
+import mihsap_kasasi
 import ozet
 import takip
 import totp_kasasi
@@ -70,9 +72,11 @@ SORGULAR = [
     ("bildirim", "GİB Bildirimlerim"),
     ("karsit", "Gelen Karşıt İnceleme Tutanakları"),
     ("etebligat", "E-Tebligatlar"),
-] + luca_sorgu.SORGULAR
+] + luca_sorgu.SORGULAR + mihsap.SORGULAR
 
 LUCA_SORGULARI = luca_sorgu.ANAHTARLAR
+MIHSAP_SORGULARI = mihsap.ANAHTARLAR
+EMK_SORGULARI = {k for k, _ in SORGULAR if k not in LUCA_SORGULARI and k not in MIHSAP_SORGULARI}   # E-Mükellef girişi isteyenler
 
 # 'GİB'den yeniden sorgula' seçeneğinin etkilediği sorgular
 GIB_GUNCELLENEN = set(FATURA_SORGULARI) | {"adina", "etebligat"}
@@ -163,14 +167,21 @@ def _luca_oto_hata(neden, kalici=False):
 
 
 def hizmet(anahtar):
-    return "luca" if anahtar in LUCA_SORGULARI else "emukellef"
+    return "luca" if anahtar in LUCA_SORGULARI else "mihsap" if anahtar in MIHSAP_SORGULARI else "emukellef"
+
+
+def bos_engel():
+    return {"emukellef": None, "luca": None, "mihsap": None}
+
+
+MIHSAP_OTO = {"dur": None}      # kayıtlı Mihsap bilgisi kabul edilmediyse neden: bilgiler yeniden kaydedilene kadar denenmez
 
 
 BIRIM = {"beyan": "belge", "muhsgk": "belge", "sgk6661": "aylık kayıt", "efatura_gelen": "fatura", "efatura_giden": "fatura", "earsiv": "fatura",
          "earsiv_giden": "fatura", "adina": "kayıt", "iptal_itiraz": "talep", "kdv2": "ödeme", "s109": "ödeme", "alindi": "ödeme",
          "tahsilat": "satır", "borc": "borç satırı", "okc": "bildirim", "pos": "satır", "todeb": "satır", "ithalat": "kayıt",
          "arac": "araç", "arac_gecmis": "araç", "arac_alim": "kayıt", "bildirim": "bildirim",
-         "karsit": "tutanak", "etebligat": "tebligat", **luca_sorgu.BIRIM}
+         "karsit": "tutanak", "etebligat": "tebligat", **luca_sorgu.BIRIM, **mihsap.BIRIM}
 
 
 def kisa_sonuc(anahtar, s):
@@ -378,6 +389,7 @@ class Isci:
         self._on, self._on_zaman = None, 0.0        # Chrome öne geçmeden önce öndeki pencere ve kaydedildiği an (odağı geri vermek için)
         self.oturum = None                          # son bilinen E-Mükellef giriş durumu
         self.luca = None                            # son bilinen Luca oturumu (None: bakılmadı)
+        self.mihsap = None                          # son bilinen Mihsap oturumu (None: bakılmadı)
         self.luca_liste_alindi = False
         self.liste_alindi = False
         self.acilis_hatasi = None                   # Chrome açılamadıysa son hata (aynı hata günlüğe bir kez yazılır)
@@ -568,7 +580,7 @@ class Isci:
         return [p for p in self.ctx.pages if not p.is_closed()] if self.ctx else []
 
     def _durum_bildir(self):
-        self._olay("durum", {"emukellef": self.oturum, "luca": self.luca, "gorunur": self.gorunur})
+        self._olay("durum", {"emukellef": self.oturum, "luca": self.luca, "mihsap": self.mihsap, "gorunur": self.gorunur})
 
     def _luca_kontrol(self):
         """Luca oturumu açık mı: uygulama penceresi var ve salt okunur dönem sorgusu cevap veriyor (oturumu da canlı tutar)."""
@@ -1541,9 +1553,40 @@ class Isci:
             s["mesaj"] += f" Dosya: {yol.name}."
         return s
 
+    def _mihsap_hazir(self):
+        """Mihsap oturumu açık mı; değilse kayıtlı bilgiyle girer. Döner: None (hazır) ya da engel nedeni."""
+        if MIHSAP_OTO["dur"]:
+            self.mihsap = False
+            return f"Mihsap girişi durduruldu ({MIHSAP_OTO['dur']}); Ayarlar → Mihsap giriş bilgilerini yeniden kaydedin"
+        pg = mihsap.sayfa(self.ctx)
+        with mihsap.Koruma(self.ctx, self._log):    # oturum yoklaması da salt okunur (giriş formu gönderimi hariç)
+            acik = mihsap.oturum_var_mi(pg)
+        if acik:
+            self.mihsap = True
+            return None
+        kul, sifre = mihsap_kasasi.oku()
+        if not sifre:
+            self.mihsap = False
+            return "Mihsap giriş bilgisi kayıtlı değil (Ayarlar → Mihsap giriş bilgileri)"
+        self._log("Mihsap: oturum açılıyor (kayıtlı bilgiyle)…")
+        try:
+            mihsap.giris(pg, kul, sifre)
+        except mihsap.MihsapGirisHatasi as e:
+            MIHSAP_OTO["dur"] = str(e)[:150]
+            self.mihsap = False
+            return str(e)
+        except Exception as e:
+            self.mihsap = False
+            return f"Mihsap girişi yapılamadı ({type(e).__name__})"
+        self.mihsap = True
+        self._log("Mihsap: giriş yapıldı.")
+        return None
+
     def _sorgu_calistir(self, anahtar, f, ay, yil, secim, dosyalar, dokum_kayitlari=None):
         if anahtar in LUCA_SORGULARI:
             return self._luca_sorgu(anahtar, f, ay, yil, dosyalar)
+        if anahtar in MIHSAP_SORGULARI:
+            return mihsap.calistir(anahtar, self.ctx, f, ay, yil, self._log, self._iptal_mi)
         ctx, mid, iptal = self.ctx, f["emukellef_id"], self._iptal_mi
         if anahtar == "kdv2":
             return emukellef.kdv2_odeme(ctx, mid, ay, yil)
@@ -1668,13 +1711,15 @@ class Isci:
             self._tarayici_baslat(False)
             self._log("Tarayıcı arka planda açıldı.")
         gerek = {hizmet(k) for k in anahtarlar}
-        engel = {"emukellef": None, "luca": None}
+        engel = bos_engel()
         if "emukellef" in gerek:
             self.oturum = emukellef.oturum_var_mi(self.ctx)
             if not self.oturum:
                 engel["emukellef"] = "E-Mükellef'e giriş yapılmamış"
         if "luca" in gerek and not self._luca_guncelle():
             engel["luca"] = "Luca'ya giriş yapılmamış"
+        if "mihsap" in gerek:
+            engel["mihsap"] = self._mihsap_hazir()
         self._durum_bildir()
         if gerek and all(engel[h] for h in gerek):
             raise RuntimeError(" / ".join(engel[h] for h in sorted(gerek)) + ". Giriş yapıp tekrar Başlat'a basın.")
@@ -1955,7 +2000,7 @@ class Isci:
         f, ay, yil = d["secim"]["firma"], d["secim"]["ay"], d["secim"]["yil"]
         ne = f"{len(hedef)} sorgu tekrar deneniyor" if hedef else "dosya kaydı yeniden deneniyor"
         self._log(f"===== {f['ad']} — {cikti.AYLAR[ay - 1]} {yil}: {ne} =====")
-        d["engel"] = self._hazir_mi([d["secilen"][i][0] for i in hedef]) if hedef else {"emukellef": None, "luca": None}
+        d["engel"] = self._hazir_mi([d["secilen"][i][0] for i in hedef]) if hedef else bos_engel()
         for i in hedef:
             d["deneme"][i] = 0
         self._calistir_kaydet(d, hedef)
@@ -1966,7 +2011,7 @@ class Isci:
         dokum_kayitlari, dosyalar = d["dokum_kayitlari"], d["dosyalar"]
         f, ay, yil = secim["firma"], secim["ay"], secim["yil"]
         durdu = None                                # yalnız kullanıcı iptali: kalan her şeyi durdurur
-        engel = d.get("engel") or {"emukellef": None, "luca": None}     # hizmet -> neden (giriş yok / oturum düştü)
+        engel = {**bos_engel(), **(d.get("engel") or {})}     # hizmet -> neden (giriş yok / oturum düştü)
         dusen = []                                  # çalışma sırasında düşen oturumlar (sonuç panelinde görünür)
 
         def bildir(i, durum):
@@ -1984,7 +2029,7 @@ class Isci:
             anahtar, ad = secilen[i]
             deneme[i] += 1
             bildir(i, "calisiyor")
-            self._log(("" if anahtar in LUCA_SORGULARI else "E-Mükellef: ") + f"{ad} …" + (f" (deneme {deneme[i]})" if deneme[i] > 1 else ""))
+            self._log(("" if anahtar in LUCA_SORGULARI or anahtar in MIHSAP_SORGULARI else "E-Mükellef: ") + f"{ad} …" + (f" (deneme {deneme[i]})" if deneme[i] > 1 else ""))
             try:
                 s = self._sorgu_calistir(anahtar, f, ay, yil, secim, dosyalar, dokum_kayitlari)
                 if anahtar in GIB_GUNCELLENEN and not secim.get("earsiv_gib") and s["durum"] != "calistirilmadi":
@@ -2011,6 +2056,19 @@ class Isci:
                 engel["luca"] = "Luca oturumu düştü"
                 dusen.append(engel["luca"])
                 return None
+            except mihsap.MihsapOturumYok as e:
+                self._log(f"HATA: Mihsap oturumu düştü ({str(e).splitlines()[0][:150]}).")
+                deneme[i] -= 1
+                if sonuclar[i] is None or sonuclar[i]["durum"] == "calistirilmadi":
+                    sonuclar[i] = emukellef.calistirilmadi(ad, "Mihsap oturumu düştü")
+                bildir(i, sonuclar[i]["durum"])
+                self.mihsap = False
+                self._durum_bildir()
+                engel["mihsap"] = "Mihsap oturumu düştü"
+                dusen.append(engel["mihsap"])
+                return None
+            except mihsap.MihsapHatasi as e:
+                s = emukellef._sonuc(ad, "", "hata", f"Mihsap: {str(e).splitlines()[0]}")
             except luca.Iptal:
                 deneme[i] -= 1
                 if sonuclar[i] is None:

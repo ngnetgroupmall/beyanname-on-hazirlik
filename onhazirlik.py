@@ -41,7 +41,8 @@ import luca_kasasi  # noqa: E402
 import pano  # noqa: E402
 import tarayici  # noqa: E402
 import totp_kasasi  # noqa: E402
-from tarayici import FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, Isci, acil_metni, kisa_sonuc  # noqa: E402
+from tarayici import EMK_SORGULARI, FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, Isci, acil_metni, kisa_sonuc  # noqa: E402
+import mihsap_kasasi  # noqa: E402
 
 PROGRAM_ADI = "Beyanname Ön Hazırlık"
 VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
@@ -72,9 +73,10 @@ GRUPLAR = [
     ("İthalat ve araç", ["ithalat", "arac", "arac_gecmis", "arac_alim"]),
     ("GİB yazışmaları", ["bildirim", "karsit", "etebligat"]),
     ("Luca", ["luca_kebir", "luca_mizan_ay", "luca_mizan_yil", "luca_hesap_plani", "luca_ae_alis", "luca_ae_satis", "luca_bordro", "luca_utts"]),
+    ("Mihsap", ["mihsap_satis", "mihsap_alis", "mihsap_ent"]),
 ]
 SOL_GRUPLAR = (0, 1, 3, 4)                    # dar ekranda iki sütun — sol: 15 sorgu; sağ (ödemeler, GİB yazışmaları, Luca): 15 sorgu
-UC_SUTUN = ((0, 1), (2, 3, 4), (5, 6))        # geniş ekranda üç sütun (alt panel/sonuç kutuları için yer kalsın)
+UC_SUTUN = ((0, 1), (2, 3, 4), (5, 6, 7))        # geniş ekranda üç sütun (alt panel/sonuç kutuları için yer kalsın)
 GENIS_EKRAN = 1500                            # ekran bu genişlikteyse pencere genişler ve sorgular üç sütuna dizilir
 _gruplu = {k for _, ks in GRUPLAR for k in ks}
 _diger = [k for k, _ in SORGULAR if k not in _gruplu]
@@ -89,7 +91,8 @@ KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661":
            "luca_kebir": "Defteri Kebir", "luca_mizan_ay": "Mizan (seçilen ay)", "luca_mizan_yil": "Mizan (01.01 – ay sonu)",
            "luca_hesap_plani": "Hesap planı",
            "luca_ae_alis": "Akıllı Ent. alış belgeleri", "luca_ae_satis": "Akıllı Ent. satış belgeleri", "luca_bordro": "Bordro dökümü",
-           "luca_utts": "UTTS akaryakıt (GİB'den getir)"}
+           "luca_utts": "UTTS akaryakıt (GİB'den getir)",
+           "mihsap_satis": "Z raporları / satış belgeleri", "mihsap_alis": "Alış fişleri (kâğıt)", "mihsap_ent": "Entegratör red / iptal"}
 HAZIR = [("Tümü", [k for k, _ in SORGULAR]), ("Yalnız faturalar", GRUPLAR[1][1]),
          ("Beyanname + ödemeler", GRUPLAR[0][1] + GRUPLAR[2][1]), ("Yalnız GİB yazışmaları", GRUPLAR[5][1]),
          ("Yalnız Luca", GRUPLAR[6][1]), ("Luca hariç", [k for k, _ in SORGULAR if k not in LUCA_SORGULARI]), ("Hiçbiri", [])]
@@ -1763,6 +1766,7 @@ class Uygulama:
         menu.add_command(label=f"Kayıt klasörü: {yol}   —   değiştir…", command=self._kok_penceresi)
         menu.add_command(label=f"E-Mükellef adresi: {ofis}   —   değiştir…", command=self._adres_degistir)
         menu.add_command(label="E-Mükellef Authenticator anahtarı…", command=self._emk_totp)
+        menu.add_command(label="Mihsap giriş bilgileri…", command=self._mihsap_bilgi)
         menu.add_command(label="E-Mükellef oturumunu kapat (çıkış)", command=self._emk_cikis,
                          state="normal" if self.emk is True else "disabled")
         menu.add_checkbutton(label="Luca yazma izni (Claude: fiş girme/düzeltme)", command=self._luca_yazma_degistir,
@@ -1803,6 +1807,57 @@ class Uygulama:
             return
         self.giris_ertelendi = False
         self.isci.gonder("emk_cikis")
+
+    def _mihsap_bilgi(self):
+        """Mihsap kullanıcı adı / şifresi (Windows DPAPI ile bu bilgisayarda saklanır). Program Mihsap sorgularında bununla girer."""
+        kul0, sifre0 = mihsap_kasasi.oku()
+        p = tk.Toplevel(self.kok)
+        p.title("Mihsap giriş bilgileri")
+        p.resizable(False, False)
+        p.configure(bg=R["kart"])
+        p.transient(self.kok)
+        ana = tk.Frame(p, bg=R["kart"], padx=18, pady=14)
+        ana.pack(fill="both", expand=True)
+        tk.Label(ana, text="Mihsap giriş bilgileri", bg=R["kart"], fg=R["lacivert"], font=(YAZI, 13, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(ana, text="Şifre bu bilgisayarda Windows şifrelemesiyle saklanır; program Mihsap sorgularında oturum yoksa bununla girer.\n"
+                           "Mihsap'ta yalnız listeler okunur ve belgeler indirilir, hiçbir şey değiştirilmez.",
+                 bg=R["kart"], fg=R["gri"], font=(YAZI, 9), justify="left", wraplength=420).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+        tk.Label(ana, text="Kullanıcı adı (e-posta)", bg=R["kart"], font=(YAZI, 9)).grid(row=2, column=0, sticky="w")
+        e_kul = ttk.Entry(ana, width=34)
+        e_kul.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=2)
+        e_kul.insert(0, kul0)
+        tk.Label(ana, text="Şifre", bg=R["kart"], font=(YAZI, 9)).grid(row=3, column=0, sticky="w")
+        e_sifre = ttk.Entry(ana, width=34, show="•")
+        e_sifre.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=2)
+        mesaj = tk.Label(ana, text=("Kayıtlı bilgi var; değiştirmek için yeni şifreyi yazın." if sifre0 else ""), bg=R["kart"], fg=R["gri"],
+                         font=(YAZI, 9))
+        mesaj.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        def kaydet():
+            kul, sifre = e_kul.get().strip(), e_sifre.get()
+            if not kul or not sifre:
+                mesaj.configure(text="Kullanıcı adı ve şifreyi yazın.", fg=R["kirmizi"])
+                return
+            try:
+                mihsap_kasasi.kaydet(kul, sifre)
+            except Exception as e:
+                mesaj.configure(text=f"Kaydedilemedi ({type(e).__name__}).", fg=R["kirmizi"])
+                return
+            tarayici.MIHSAP_OTO["dur"] = None       # yeni bilgiyle yeniden denenebilir
+            self._yaz("Mihsap giriş bilgileri kaydedildi.")
+            p.destroy()
+
+        def sil():
+            mihsap_kasasi.sil()
+            self._yaz("Mihsap giriş bilgileri silindi.")
+            p.destroy()
+        dugmeler = tk.Frame(ana, bg=R["kart"])
+        dugmeler.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        dugme(dugmeler, "Kaydet", kaydet, ana=True).pack(side="right")
+        if sifre0:
+            dugme(dugmeler, "Kayıtlı bilgiyi sil", sil).pack(side="right", padx=(0, 8))
+        e_sifre.bind("<Return>", lambda e: kaydet())
+        (e_sifre if kul0 else e_kul).focus_set()
 
     def _emk_totp(self):
         """Oturum açıkken de (giriş penceresi açılmadan) kayıtlı E-Mükellef hesabının Authenticator anahtarını tanımlar/siler."""
@@ -2464,7 +2519,8 @@ class Uygulama:
         pencere = "E-Mükellef girişi" if self.giris_p is not None else ("Luca girişi" if (self.luca_p is not None or self.luca_elle) else None)
         try:
             json_yaz(KOMUT_DURUM, {"zaman": time.time(), "saat": datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "pid": os.getpid(),
-                                   "emukellef": self.emk, "luca": self.luca, "gorunur": self.gorunur, "calisiyor": self.calisiyor,
+                                   "emukellef": self.emk, "luca": self.luca, "mihsap": getattr(self, "mihsap", None), "gorunur": self.gorunur,
+                                   "calisiyor": self.calisiyor,
                                    "pencere": pencere, "komut": self.komut, "gecmis": {**self.komut_gecmis, **self.luca_gecmis},
                                    "luca_havuz": self.luca_havuz.ozet(), "luca_komutlar": self.luca_komutlar})
         except OSError:
@@ -2535,7 +2591,7 @@ class Uygulama:
             return reddet("sorgu listesi boş ya da bilinmeyen sorgu içeriyor (komut.py sorgular)")
         sorgular = [k for k in gecerli if k in sorgular]
         luca_var = any(k in LUCA_SORGULARI for k in sorgular)
-        if any(k not in LUCA_SORGULARI for k in sorgular) and self.emk is not True:
+        if any(k in EMK_SORGULARI for k in sorgular) and self.emk is not True:
             return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")
         if luca_var and self.luca is not True:
             return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile tarayıcıdan giriş yapmalı (ya da isteği Luca sorguları olmadan verin)")
@@ -3007,7 +3063,7 @@ class Uygulama:
             self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
             return
         luca_secili = any(secim.get(k) for k in LUCA_SORGULARI)
-        emk_secili = any(v for k, v in secim.items() if k not in LUCA_SORGULARI)
+        emk_secili = any(v for k, v in secim.items() if k in EMK_SORGULARI)
         if emk_secili and self.emk is not True and not self.gorunur:
             self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra Başlat'a basın.")
             self.giris_ac()
@@ -3144,7 +3200,7 @@ class Uygulama:
             messagebox.showwarning("Seçim yok", "En az bir sorgu işaretleyin.", parent=self.kok)
             return
         luca_secili = any(secim.get(k) for k in LUCA_SORGULARI)
-        emk_secili = any(v for k, v in secim.items() if k not in LUCA_SORGULARI)
+        emk_secili = any(v for k, v in secim.items() if k in EMK_SORGULARI)
         if emk_secili and self.emk is not True and not self.gorunur:
             self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra 'Toplu sorgula'ya yeniden basın.")
             self.giris_ac()
@@ -3288,7 +3344,7 @@ class Uygulama:
             return
         p = tp["plan"][tp["i"]]
         if tp["tur"] == "sorgu":
-            emk_gerek = any(v for k, v in p["secim"].items() if k not in LUCA_SORGULARI)
+            emk_gerek = any(v for k, v in p["secim"].items() if k in EMK_SORGULARI)
             luca_gerek = any(p["secim"].get(k) for k in LUCA_SORGULARI)
         else:
             emk_gerek, luca_gerek = True, False
@@ -3428,7 +3484,7 @@ class Uygulama:
                 sorgular = istek.get("sorgular")
                 if not isinstance(sorgular, list) or not sorgular or any(k not in gecerli for k in sorgular):
                     return reddet("sorgu listesi boş ya da bilinmeyen sorgu içeriyor (komut.py sorgular)")
-                if any(k not in LUCA_SORGULARI for k in sorgular) and self.emk is not True:
+                if any(k in EMK_SORGULARI for k in sorgular) and self.emk is not True:
                     return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")
                 if any(k in LUCA_SORGULARI for k in sorgular) and self.luca is not True:
                     return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile tarayıcıdan giriş yapmalı (ya da Luca sorgularını çıkarın)")
@@ -3905,7 +3961,7 @@ class Uygulama:
         if self.calisiyor or self.toplu:
             return
         hedef = [a for a, dr in self.sorgu_durumu.items() if dr in ("hata", "calistirilmadi")]
-        if any(a not in LUCA_SORGULARI for a in hedef) and self.emk is not True and not self.gorunur:
+        if any(a in EMK_SORGULARI for a in hedef) and self.emk is not True and not self.gorunur:
             self.giris_ac()
             return
         firma_ek = None
@@ -4129,6 +4185,7 @@ class Uygulama:
         onceki_luca = self.luca
         self.emk, self.gorunur = veri.get("emukellef"), bool(veri.get("gorunur"))
         self.luca = veri.get("luca")
+        self.mihsap = veri.get("mihsap")
         if onceki_luca is True and self.luca is False:          # Luca oturumu düştü: uygun anda otomatik yeniden giriş
             self.luca_oto_iste = True
         self.son_kontrol = time.time()
