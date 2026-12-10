@@ -9,8 +9,9 @@ Sorgular (keşif 05.12.2026, Kirman Kasım 2026):
   mihsap_satis  Gelen Belgeler (bekleyen) + Arşivim (onaylı) Satış: Z raporları, firmanın 0 TL "Fatura" olarak yüklediği belgeler ve
                 diğer kâğıt satış belgeleri indirilir  -> 01_Kaynaklar\\Z Raporları\\
   mihsap_alis   aynı listelerin Alış'ı: e-fatura / e-arşiv DIŞINDAKİ belgeler (fiş, kâğıt fatura) indirilir -> 01_Kaynaklar\\Alış Fişleri\\
-  mihsap_ent    Entegratörler -> firmanın entegratörü (Nilvera, e-Logo…) -> Alış E-Fatura / Satış E-Fatura / E-Arşiv listesi
-                (dönem + ertesi ayın 1-15'i): reddedilmiş / iptal faturalar ACİL uyarısıyla
+  mihsap_ent    Entegratörler -> firmanın entegratörü (Nilvera, e-Logo, Paraşüt…) -> Alış E-Fatura / Satış E-Fatura / E-Arşiv listesi
+                (dönem + ertesi ayın 1-15'i): reddedilmiş / iptal faturalar ACİL uyarısıyla. 10.12.2026'dan beri web'de çalışmıyor
+                (entegratör listelerini Mihsap yalnız masaüstü uygulamasından çekiyor): mihsap_masaustu.py; sonuç ent_sonucu() ile burada kurulur.
 Mihsap'ın okuduğu tutar ve tarih güvenilmez: Z raporlarında rakamlar PDF'ten okunur (kdv-genel skill'i).
 """
 import calendar
@@ -43,8 +44,6 @@ ANAHTARLAR = {k for k, _ in SORGULAR}
 AD = dict(SORGULAR)
 BIRIM = {"mihsap_satis": "belge", "mihsap_alis": "belge", "mihsap_ent": "fatura"}
 E_BELGE = {"E_FATURA", "EARSIV_FATURA"}
-ENT_SEKMELERI = [("Alış E-Fatura", "alisFaturaListesi", "alis"), ("Satış E-Fatura", "satisFaturaListesiEfatura", "satis"),
-                 ("E-Arşiv", "satisFaturaListesiEarsiv", "satis")]
 
 
 class MihsapHatasi(Exception):
@@ -483,21 +482,6 @@ def ent_araliklari(ay, yil, bugun=None):
     return araliklar
 
 
-def _uyari_kutusu(pg):
-    """Açılan Mihsap hata/uyarı kutusunun metni (varsa 'Tamam' ile kapatılır) ya da ''."""
-    try:
-        kutu = pg.locator(".ant-modal-confirm:visible").first
-        if not kutu.count():
-            return ""
-        metin = kutu.inner_text(timeout=2000).replace("Tamam", "").strip()
-        dugme = kutu.locator("button", has_text="Tamam").first
-        if dugme.count():
-            dugme.click()
-        return " ".join(metin.split())[:200]
-    except Exception:
-        return ""
-
-
 def _tarih_yaz(pg, yer_tutucu, deger):
     kutu = pg.locator(f'input[placeholder="{yer_tutucu}"]:visible').first
     kutu.click()
@@ -506,106 +490,36 @@ def _tarih_yaz(pg, yer_tutucu, deger):
     kutu.press("Enter")
 
 
-def entegrator_listesi(pg, m, vkn, ay, yil, gunluk, iptal):
-    mid = str(m["id"])
-    unvan = quote(m["firmaUnvan"], safe="")
-    j = _yanit(pg, lambda r: _yol(r) == f"/api/entegrator/userList/{mid}",
-               lambda: pg.goto(f"{ADRES}/entegrator/{mid}/{unvan}", wait_until="domcontentloaded", timeout=45000))
-    kullanicilar = [{"id": u.get("id"), "program": u.get("entegratorProgram") or "", "ad": u.get("entegratorAdi") or ""}
-                    for u in (j.get("sonucValue") or []) if u.get("id") is not None]
-    del j                                           # entegratör kullanıcı/şifre içerir: tutulmaz
-    if not kullanicilar:
-        return [], [], "Mihsap'ta bu mükellef için entegratör tanımlı değil."
-    bas, bit = ent_araligi(ay, yil)
-    satirlar, sorunlar = [], []
-    for u in kullanicilar:
-        _iptal_bak(iptal)
-        adres = f"{ADRES}/taxpayers/entegratorFatura/{unvan}/{mid}/{u['id']}/{quote(u['program'], safe='')}/{quote(u['ad'], safe='')}"
-        pg.goto(adres, wait_until="domcontentloaded", timeout=45000)
-        try:
-            pg.wait_for_selector(".ant-tabs-tab-btn", state="visible", timeout=30000)
-        except Exception:
-            if _ekran_bekle(pg, 5000) == "giris":
-                raise MihsapOturumYok("Mihsap oturumu yok (giriş ekranı açıldı)")
-            raise MihsapHatasi(f"{u['ad']} entegratör ekranı açılmadı")
-        for sekme_adi, uc, yon in ENT_SEKMELERI:
-            _iptal_bak(iptal)
-            sekme = pg.locator(".ant-tabs-tab-btn", has_text=re.compile(rf"^\s*{re.escape(sekme_adi)}\s*$")).first
-            if not sekme.count():
-                sorunlar.append(f"{u['ad']}: '{sekme_adi}' sekmesi yok")
-                continue
-            sekme.click()
-            pg.wait_for_timeout(600)
-            for a_bas, a_bit in ent_araliklari(ay, yil):
-                _iptal_bak(iptal)
-                satirlar += _ent_sekme_sorgu(pg, u, sekme_adi, uc, yon, vkn, a_bas, a_bit)
-    return kullanicilar, satirlar, "; ".join(sorunlar)
+ENT_KOLONLAR = ["Liste", "Entegratör", "Belge no", "ETTN", "Tarih", "Karşı taraf VKN", "Karşı taraf", "Tutar", "Para birimi", "Durum",
+                "Mihsap'a aktarıldı"]
+RED_DESENI = re.compile(r"red|ret\b|iptal|hata|itiraz|cancel|reject", re.I)
+OLUMLU_DESENI = re.compile(r"başarı|tamamlan|gönderil|kabul|resmile|onayland", re.I)
 
 
-def _ent_sekme_sorgu(pg, u, sekme_adi, uc, yon, vkn, bas, bit):
-    """Açık sekmede tek aralığın (aynı ay) sorgusu -> satırlar."""
-    satirlar = []
-    _tarih_yaz(pg, "Bitiş Tarihi", f"{bit:%d.%m.%Y}")        # önce bitiş: ileri aya geçerken başlangıç > bitiş olmasın
-    _tarih_yaz(pg, "Başlangıç Tarihi", f"{bas:%d.%m.%Y}")
-    _tarih_yaz(pg, "Bitiş Tarihi", f"{bit:%d.%m.%Y}")
-    dugme = pg.locator("button:visible", has_text="Sorgula").first
-
-    def kosul(r, uc=uc):
-        q = parse_qs(urlparse(r.url).query)
-        return (_yol(r) == f"/api/entegrator/{uc}" and q.get("userInfoId") == [str(u["id"])]
-                and q.get("baslangicTarihi") == [f"{bas:%Y%m%d}"] and q.get("bitisTarihi") == [f"{bit:%Y%m%d}"])
-    yakalanan = {}
-
-    def kosul_kayit(r, kosul=kosul):
-        ok = kosul(r)
-        if ok:
-            yakalanan["q"] = parse_qs(urlparse(r.url).query)
-        return ok
-    try:
-        jj = _yanit(pg, kosul_kayit, lambda: dugme.click(), sure=120000)
-    except MihsapOturumYok:
-        raise
-    except MihsapHatasi:
-        uyari = _uyari_kutusu(pg)
-        raise MihsapHatasi(f"{u['ad']} {sekme_adi}: {bas:%d.%m.%Y}–{bit:%d.%m.%Y} aralığıyla sorgu yanıtı alınamadı"
-                           + (f" (Mihsap: {uyari})" if uyari else " (tarih aralığı ayarlanamamış olabilir)")) from None
-    liste = jj.get("sonucValue") or []
-    if isinstance(liste, dict):
-        if not liste.get("last", True):
-            raise MihsapHatasi(f"{u['ad']} {sekme_adi}: liste sayfalı geldi; tamamı okunamadı")
-        liste = liste.get("content") or []
-    for x in liste:
-        taraf = x.get("aliciVknTckn") if yon == "alis" else x.get("saticiVknTckn")
-        # e-Logo alış listesinde alıcı VKN boş geliyor (05.12.2026): bağ, mükellefin kendi entegratör kullanıcısıyla (userList/<id>)
-        # kurulur; VKN DOLUYSA mükellefinkiyle aynı olmalı
-        if taraf and str(taraf).strip() != vkn:
-            raise MihsapHatasi(f"{u['ad']} {sekme_adi}: listede başka mükellefin faturası göründü; sonuç kullanılmadı")
-        karsi_vkn = x.get("saticiVknTckn") if yon == "alis" else x.get("aliciVknTckn")
-        karsi = x.get("saticiUnvanAdSoyad") if yon == "alis" else x.get("aliciUnvanAdSoyad")
-        tutar = x.get("toplamTutar")
-        satirlar.append([sekme_adi, u["ad"], x.get("belgeNumarasi") or "", x.get("ettn") or "", x.get("belgeTarihi") or "",
-                         karsi_vkn or "", karsi or "", float(tutar) if isinstance(tutar, (int, float)) else "",
-                         x.get("paraBirimi") or "", x.get("durum") or "", "Evet" if x.get("aktarilmisMi") else "Hayır"])
-    return satirlar
-
-
-def _ent_sorgusu(pg, f, m, vkn, ay, yil, gunluk, iptal):
+def ent_sonucu(kullanicilar, satirlar, sorun, ay, yil, eksik=()):
+    """Entegratör listesi sonucu (mihsap_ent; satırlar Mihsap Desktop'tan, mihsap_masaustu.py). eksik: okunamayan parçalar
+    ('Entegratör Liste aralık'). Eksik varsa ve red/iptal bulunduysa durum 'veri' kalır ki ACİL uyarısı görünsün (mesajda EKSİK
+    yazar); red yoksa 'hata' (eksik liste temiz görünmesin, otomatik tekrar denensin)."""
     ad = AD["mihsap_ent"]
     bas, bit = ent_araligi(ay, yil)
     kapsam = f"Belge tarihi {bas:%d.%m.%Y} - {bit:%d.%m.%Y} (dönem + ertesi ayın 1-15'i)"
-    kolonlar = ["Liste", "Entegratör", "Belge no", "ETTN", "Tarih", "Karşı taraf VKN", "Karşı taraf", "Tutar", "Para birimi", "Durum",
-                "Mihsap'a aktarıldı"]
-    kullanicilar, satirlar, sorun = entegrator_listesi(pg, m, vkn, ay, yil, gunluk, iptal)
+    eksik_metni = (f" EKSİK: {len(eksik)} liste okunamadı ({'; '.join(list(eksik)[:6])}{' …' if len(eksik) > 6 else ''})"
+                   " — bu listeler KONTROL EDİLMEDİ.") if eksik else ""
     if not kullanicilar:
-        return emukellef._sonuc(ad, kapsam, "kayit_yok", sorun, kolonlar)
+        return emukellef._sonuc(ad, kapsam, "kayit_yok", sorun or "Mihsap'ta bu mükellef için entegratör tanımlı değil.", ENT_KOLONLAR)
+    red = [r for r in satirlar if RED_DESENI.search(str(r[9]))]
     if not satirlar:
-        return emukellef._sonuc(ad, kapsam, "kayit_yok", "Entegratörde bu aralıkta fatura yok." + (f" UYARI: {sorun}." if sorun else ""), kolonlar)
-    red = [r for r in satirlar if re.search(r"red|ret\b|iptal|hata|itiraz", str(r[9]), re.I)]
-    sorunlu = red + [r for r in satirlar if r not in red and not re.search(r"başarı|tamamlan|gönderil|kabul", str(r[9]), re.I)]
+        if eksik:
+            return emukellef._sonuc(ad, kapsam, "hata", "Entegratör listesi okunamadı." + eksik_metni + (f" UYARI: {sorun}." if sorun else ""),
+                                    ENT_KOLONLAR)
+        return emukellef._sonuc(ad, kapsam, "kayit_yok", "Entegratörde bu aralıkta fatura yok." + (f" UYARI: {sorun}." if sorun else ""),
+                                ENT_KOLONLAR)
+    sorunlu = red + [r for r in satirlar if r not in red and not OLUMLU_DESENI.search(str(r[9]))]
     say = {}
     for r in satirlar:
         say[r[0]] = say.get(r[0], 0) + 1
-    mesaj = f"{len(satirlar)} fatura (" + ", ".join(f"{k} {v}" for k, v in say.items()) + f"); entegratör: {', '.join(u['ad'] for u in kullanicilar)}."
+    mesaj = (f"{len(satirlar)} fatura (" + ", ".join(f"{k} {v}" for k, v in say.items())
+             + f"); entegratör: {', '.join(u['ad'] for u in kullanicilar)}.")
     if red:
         mesaj = (f"ACİL: {len(red)} reddedilmiş/iptal fatura: "
                  + "; ".join(f"{r[0]} {r[2]} {r[4]} {str(r[6])[:25]} ({r[9]})" for r in red[:6]) + (" …" if len(red) > 6 else "")
@@ -613,14 +527,17 @@ def _ent_sorgusu(pg, f, m, vkn, ay, yil, gunluk, iptal):
     diger = [r for r in sorunlu if r not in red]
     if diger:
         mesaj += f" {len(diger)} fatura sonuçlanmamış durumda ({', '.join(sorted({str(r[9]) for r in diger}))[:80]})."
+    mesaj += eksik_metni
     if sorun:
         mesaj += f" UYARI: {sorun}."
-    return emukellef._sonuc(ad, kapsam, "veri", mesaj, kolonlar, satirlar)
+    return emukellef._sonuc(ad, kapsam, "hata" if eksik and not red else "veri", mesaj, ENT_KOLONLAR, satirlar)
 
 
 # ================================================================ çalıştırma
 def calistir(anahtar, ctx, f, ay, yil, gunluk, iptal=lambda: False):
     """Mihsap sorgusu -> sonuç sözlüğü (emukellef._sonuc biçimi). Oturum yoksa MihsapOturumYok."""
+    if anahtar == "mihsap_ent":
+        raise MihsapHatasi("Entegratör listesi Mihsap Desktop'tan alınır (mihsap_masaustu.calistir)")
     ad = AD[anahtar]
     vkn = vkn_bul(f)
     if not vkn:
@@ -630,10 +547,7 @@ def calistir(anahtar, ctx, f, ay, yil, gunluk, iptal=lambda: False):
         m = mukellef_bul(pg, vkn)
         if m is None:
             return emukellef.calistirilmadi(ad, f"Mihsap'ta bu VKN ({vkn}) ile mükellef yok")
-        if anahtar == "mihsap_ent":
-            s = _ent_sorgusu(pg, f, m, vkn, ay, yil, gunluk, iptal)
-        else:
-            s = _belge_sorgusu(anahtar, pg, f, m, ay, yil, gunluk, iptal)
+        s = _belge_sorgusu(anahtar, pg, f, m, ay, yil, gunluk, iptal)
         if koruma.kesilen:
             s["mesaj"] += f" (Salt okunur koruma {len(koruma.kesilen)} isteği kesti: {', '.join(koruma.kesilen[:3])}.)"
     return s

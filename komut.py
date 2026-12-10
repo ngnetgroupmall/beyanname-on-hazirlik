@@ -20,6 +20,9 @@ Kullanım (python -X utf8 komut.py ...):
                                          Mükelleflere gönderim (mail/SMS) hiçbir durumda yapılmaz.
   ozetler --firma <...> --ay 10 --yil 2026    dönemin Kontrol Özeti dosyaları (hangisi tam, hangisi kısmi)
   gunluk [satır]                         program günlüğünün son satırları
+  mihsap-masaustu durum|baslat [--yeniden]
+                                         Mihsap Desktop (entegratör sorgusu mihsap_ent bundan yapılır): durum ya da bağlantı
+                                         portuyla açma. --yeniden: portsuz açıksa nazikçe kapatıp portla açar (yalnız kullanıcı onayıyla).
   luca durum [--ekran]                   Luca'da açık firma/dönem, pencereler ve çerçeveler (firma seçmez)
   luca ekran|js|betik --firma <..> --ay 11 --yil 2026 --aciklama "<amaç>" [...]
                                          programın Luca oturumunda iş (ayrı Chrome yok; bkz. luca_islem.py):
@@ -467,6 +470,20 @@ def k_gunluk(a):
     return 0
 
 
+def k_mihsap_masaustu(a):
+    """Programa gerek yok: Mihsap Desktop süreci/portu doğrudan denetlenir."""
+    import mihsap_masaustu as md
+    d = md.durum()
+    adlar = {"kurulu_degil": "kurulu değil", "kapali": "kapalı", "portsuz": "bağlantı portu OLMADAN açık (entegratör sorgusu çalışmaz)",
+             "portlu": f"bağlantı portuyla açık (127.0.0.1:{d['port']})"}
+    if a.islem == "durum":
+        yaz(f"Mihsap Desktop: {adlar[d['durum']]}")
+        return 0
+    neden = md.hazirla(yaz, yeniden=a.yeniden)
+    yaz("Mihsap Desktop hazır (bağlantı portuyla açık)." if neden is None else f"UYARI: {neden}")
+    return 0 if neden is None else 1
+
+
 def main(argv=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -532,6 +549,10 @@ def main(argv=None):
     x.add_argument("--oturum", choices=["oto", "ana"], help="ana: programın kendi Luca oturumunda (program boşalınca); "
                    "varsayılan: paralel Luca oturumunda (program meşgulken de; ayrı firmalar aynı anda)")
     x.set_defaults(f=k_luca)
+    x = alt.add_parser("mihsap-masaustu", help="Mihsap Desktop durumu / bağlantı portuyla açma")
+    x.add_argument("islem", choices=["durum", "baslat"])
+    x.add_argument("--yeniden", action="store_true", help="portsuz açıksa nazikçe kapatıp portla açar (kullanıcı onayıyla)")
+    x.set_defaults(f=k_mihsap_masaustu)
     x = alt.add_parser("gunluk")
     x.add_argument("satir", nargs="?", type=int, default=25)
     x.set_defaults(f=k_gunluk)

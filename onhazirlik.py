@@ -43,6 +43,7 @@ import tarayici  # noqa: E402
 import totp_kasasi  # noqa: E402
 from tarayici import EMK_SORGULARI, FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, Isci, acil_metni, kisa_sonuc  # noqa: E402
 import mihsap_kasasi  # noqa: E402
+import mihsap_masaustu  # noqa: E402
 
 PROGRAM_ADI = "Beyanname Ön Hazırlık"
 VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
@@ -1767,6 +1768,12 @@ class Uygulama:
         menu.add_command(label=f"E-Mükellef adresi: {ofis}   —   değiştir…", command=self._adres_degistir)
         menu.add_command(label="E-Mükellef Authenticator anahtarı…", command=self._emk_totp)
         menu.add_command(label="Mihsap giriş bilgileri…", command=self._mihsap_bilgi)
+        menu.add_command(label="Mihsap Desktop'u bağlantı portuyla aç / yeniden başlat…", command=self._mihsap_md_baslat)
+        if not hasattr(self, "mihsap_md_v"):
+            self.mihsap_md_v = tk.BooleanVar()
+        self.mihsap_md_v.set(bool(self.ayarlar.get("mihsap_md_yeniden")))
+        menu.add_checkbutton(label="Mihsap Desktop portsuz açıksa sormadan kapatıp portla aç", variable=self.mihsap_md_v,
+                             command=self._mihsap_md_degistir)
         menu.add_command(label="E-Mükellef oturumunu kapat (çıkış)", command=self._emk_cikis,
                          state="normal" if self.emk is True else "disabled")
         menu.add_checkbutton(label="Luca yazma izni (Claude: fiş girme/düzeltme)", command=self._luca_yazma_degistir,
@@ -1885,6 +1892,33 @@ class Uygulama:
             return
         self._yaz("Luca yazma izni AÇILDI: Claude komut.py ile Luca'da fiş girebilir/düzeltebilir." if acik
                   else "Luca yazma izni kapatıldı: Claude Luca'da yalnız okuyabilir.")
+
+    def _mihsap_md_baslat(self):
+        """Mihsap entegratör sorgusu (mihsap_ent) Mihsap Desktop'tan yapılır; uygulama bağlantı portuyla açık olmalı."""
+        d = mihsap_masaustu.durum()["durum"]
+        if d == "kurulu_degil":
+            messagebox.showinfo("Mihsap Desktop", "Mihsap Desktop bu bilgisayarda kurulu değil.", parent=self.kok)
+            return
+        if d == "portlu":
+            messagebox.showinfo("Mihsap Desktop", "Mihsap Desktop zaten bağlantı portuyla açık; entegratör sorgusu kullanılabilir.",
+                                parent=self.kok)
+            return
+        if d == "portsuz" and not messagebox.askyesno(
+                "Mihsap Desktop", "Mihsap Desktop bağlantı portu olmadan açık.\n\nKapatılıp portla yeniden açılsın mı? Uygulamada süren "
+                "bir iş varsa kesilir.\n\nPort yalnız bu bilgisayardan erişilebilir ve uygulama kapanınca kapanır.", parent=self.kok):
+            return
+        self.isci.gonder("mihsap_md_baslat", yeniden=(d == "portsuz"))
+
+    def _mihsap_md_degistir(self):
+        acik = bool(self.mihsap_md_v.get())
+        try:
+            self.ayarlar = ayar.ayar_yaz(mihsap_md_yeniden=True if acik else None)
+        except (RuntimeError, OSError) as e:
+            self.mihsap_md_v.set(not acik)
+            self._yaz(f"UYARI: ayar kaydedilemedi ({e})")
+            return
+        self._yaz("Mihsap Desktop portsuz açıksa sorgudan önce program kapatıp portla açacak." if acik else
+                  "Mihsap Desktop portsuz açıksa entegratör sorgusu çalıştırılmayacak (Ayarlar menüsünden yeniden başlatın).")
 
     def _luca_oto_degistir(self):
         acik = bool(self.luca_oto_v.get())

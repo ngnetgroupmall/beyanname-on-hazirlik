@@ -36,6 +36,7 @@ import luca_kasasi
 import luca_sorgu
 import mihsap
 import mihsap_kasasi
+import mihsap_masaustu
 import ozet
 import takip
 import totp_kasasi
@@ -167,11 +168,13 @@ def _luca_oto_hata(neden, kalici=False):
 
 
 def hizmet(anahtar):
+    if anahtar == "mihsap_ent":                     # entegratör listesi Mihsap Desktop'tan (mihsap_masaustu.py, 10.12.2026)
+        return "mihsap_md"
     return "luca" if anahtar in LUCA_SORGULARI else "mihsap" if anahtar in MIHSAP_SORGULARI else "emukellef"
 
 
 def bos_engel():
-    return {"emukellef": None, "luca": None, "mihsap": None}
+    return {"emukellef": None, "luca": None, "mihsap": None, "mihsap_md": None}
 
 
 MIHSAP_OTO = {"dur": None}      # kayıtlı Mihsap bilgisi kabul edilmediyse neden: bilgiler yeniden kaydedilene kadar denenmez
@@ -1583,6 +1586,8 @@ class Isci:
         return None
 
     def _sorgu_calistir(self, anahtar, f, ay, yil, secim, dosyalar, dokum_kayitlari=None):
+        if anahtar == "mihsap_ent":
+            return mihsap_masaustu.calistir(self.p, f, ay, yil, self._log, self._iptal_mi)
         if anahtar in LUCA_SORGULARI:
             return self._luca_sorgu(anahtar, f, ay, yil, dosyalar)
         if anahtar in MIHSAP_SORGULARI:
@@ -1707,10 +1712,10 @@ class Isci:
     def _hazir_mi(self, anahtarlar):
         """Çalışacak sorguların hizmetlerine göre giriş denetimi -> {'emukellef': engel|None, 'luca': engel|None}.
         Gereken hizmetlerin HİÇBİRİNE giriş yoksa hata verir; biri eksikse yalnız onun sorguları çalıştırılmaz."""
-        if not self._acik_mi():
+        gerek = {hizmet(k) for k in anahtarlar}
+        if gerek - {"mihsap_md"} and not self._acik_mi():     # yalnız Mihsap Desktop sorgusu: Chrome gerekmez
             self._tarayici_baslat(False)
             self._log("Tarayıcı arka planda açıldı.")
-        gerek = {hizmet(k) for k in anahtarlar}
         engel = bos_engel()
         if "emukellef" in gerek:
             self.oturum = emukellef.oturum_var_mi(self.ctx)
@@ -1720,6 +1725,8 @@ class Isci:
             engel["luca"] = "Luca'ya giriş yapılmamış"
         if "mihsap" in gerek:
             engel["mihsap"] = self._mihsap_hazir()
+        if "mihsap_md" in gerek:
+            engel["mihsap_md"] = mihsap_masaustu.hazirla(self._log, yeniden=bool(ayar.ayarlari_oku().get("mihsap_md_yeniden")))
         self._durum_bildir()
         if gerek and all(engel[h] for h in gerek):
             raise RuntimeError(" / ".join(engel[h] for h in sorted(gerek)) + ". Giriş yapıp tekrar Başlat'a basın.")
@@ -1980,6 +1987,11 @@ class Isci:
         """Rapor penceresindeki 'PDF' / 'Excel' düğmeleri: dosyayı yazar (aynısı varsa yazmaz) ve arayüze bildirir (dosya açılır)."""
         self._olay("rapor_kaydedildi", self._rapor_dosyasi(rapor, firma, klasor, yil, ay, tur))
 
+    def _g_mihsap_md_baslat(self, yeniden=False):
+        """Ayarlar menüsü / komut: Mihsap Desktop'u bağlantı portuyla açar (yeniden=True: portsuz açıksa nazikçe kapatıp açar)."""
+        neden = mihsap_masaustu.hazirla(self._log, yeniden=yeniden)
+        self._log("Mihsap Desktop hazır (bağlantı portuyla açık)." if neden is None else f"UYARI: {neden}.")
+
     def _g_son_unut(self, sessiz=True):
         """Kayıt klasörü değişti: son çalıştırmanın 'yalnız hatalıları tekrar dene' durumu unutulur (eski sonuçlar yeni klasöre yazılmasın)."""
         self.son = None
@@ -2067,6 +2079,15 @@ class Isci:
                 engel["mihsap"] = "Mihsap oturumu düştü"
                 dusen.append(engel["mihsap"])
                 return None
+            except mihsap_masaustu.MasaustuEngel as e:
+                self._log(f"HATA: {str(e).splitlines()[0][:200]}.")
+                deneme[i] -= 1
+                if sonuclar[i] is None or sonuclar[i]["durum"] == "calistirilmadi":
+                    sonuclar[i] = emukellef.calistirilmadi(ad, str(e)[:150])
+                bildir(i, sonuclar[i]["durum"])
+                engel["mihsap_md"] = str(e)[:150]
+                dusen.append(engel["mihsap_md"])
+                return None
             except mihsap.MihsapHatasi as e:
                 s = emukellef._sonuc(ad, "", "hata", f"Mihsap: {str(e).splitlines()[0]}")
             except luca.Iptal:
@@ -2080,6 +2101,10 @@ class Isci:
             except Exception as e:                  # kayıt hatası vb.: sonucu hata olarak yaz, devam et
                 s = emukellef._sonuc(ad, "", "hata", f"Kayıt/işlem hatası: {str(e).splitlines()[0]}")
                 self._olay("ayrinti", traceback.format_exc())
+            md_engel = s.pop("_md_engel", None)
+            if md_engel:                            # Mihsap Desktop elle işlem istiyor: okunanlar sonuçta, bu hizmet durur
+                engel["mihsap_md"] = md_engel[:150]
+                dusen.append(engel["mihsap_md"])
             sonuclar[i] = s
             bildir(i, s["durum"])
             ozet = cikti.DURUM_ADI.get(s["durum"], s["durum"]).upper() if s["durum"] in ("veri", "hata") else cikti.DURUM_ADI.get(s["durum"], s["durum"])
