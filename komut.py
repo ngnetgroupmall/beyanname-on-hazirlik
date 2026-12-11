@@ -388,7 +388,7 @@ def k_calistir(a):
         yaz("Geçersiz dönem.")
         return 2
     istek = {"firma": int(kayit["emukellef_id"]), "ay": a.ay, "yil": a.yil, "sorgular": list(dict.fromkeys(a.sorgu)),
-             "earsiv_gib": not a.gib_yok, "pdf": bool(a.pdf)}
+             "earsiv_gib": not a.gib_yok, "pdf": bool(a.pdf), "ae_getir": not a.ae_getir_yok}
     return _istek_birak(istek, f"{kayit.get('ad')} — {AYLAR[a.ay - 1]} {a.yil} — {', '.join(istek['sorgular'])}", a.bekle)
 
 
@@ -415,7 +415,7 @@ def k_toplu(a):
         yaz(hata)
         return 2
     istek = {"tur": "toplu", "ay": a.ay, "yil": a.yil, "firmalar": idler, "sorgular": list(dict.fromkeys(a.sorgu)),
-             "earsiv_gib": not a.gib_yok, "pdf": bool(a.pdf)}
+             "earsiv_gib": not a.gib_yok, "pdf": bool(a.pdf), "ae_getir": not a.ae_getir_yok}
     kapsam = "sık kullanılan firmalar" if idler == "sik" else f"{len(idler)} firma"
     return _istek_birak(istek, f"toplu sorgu — {kapsam} — {AYLAR[a.ay - 1]} {a.yil} — {', '.join(istek['sorgular'])}", a.bekle)
 
@@ -645,8 +645,10 @@ def main(argv=None):
         if ad == "calistir":
             x.add_argument("--sorgu", nargs="+", required=True)
             x.add_argument("--gib-yok", action="store_true", help="e-fatura/e-arşiv/e-tebligatta GİB'den yeniden sorgulama (hızlı, eksik olabilir)")
+            x.add_argument("--ae-getir-yok", action="store_true", help="luca_ae_alis/satis öncesi Luca'da GİB'den Getir yapma "
+                           "(varsayılan: yapılır; kullanıcı kararı 11.12.2026)")
             x.add_argument("--pdf", action="store_true")
-            x.add_argument("--bekle", type=int, default=3600)
+            x.add_argument("--bekle", type=int, default=7200)       # AE öncesi GİB'den Getir yön başına 20 dk sürebilir
         x.set_defaults(f=f)
     for ad, f in (("toplu", k_toplu), ("indir", k_indir)):
         x = alt.add_parser(ad)
@@ -656,6 +658,7 @@ def main(argv=None):
         if ad == "toplu":
             x.add_argument("--sorgu", nargs="+", required=True)
             x.add_argument("--gib-yok", action="store_true")
+            x.add_argument("--ae-getir-yok", action="store_true")
             x.add_argument("--pdf", action="store_true")
         x.add_argument("--bekle", type=int, default=4 * 3600)
         x.set_defaults(f=f)

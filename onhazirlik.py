@@ -2710,6 +2710,7 @@ class Uygulama:
         self._hazir_sec(sorgular)
         self.earsiv_gib.set(bool(istek.get("earsiv_gib", True)))
         self.pdf.set(bool(istek.get("pdf", False)))
+        self.ae_getir = istek.get("ae_getir", True) is not False      # Luca AE öncesi GİB'den Getir (komut.py --ae-getir-yok)
         self.komut_ayar = {"secim": {k: v.get() for k, v in self.secim.items()}, "gib": self.earsiv_gib.get(), "pdf": self.pdf.get(),
                            "firma": firma["id"], "donem": (ay, yil)}
         self.komut = {"id": kid, "durum": "calisiyor", "firma": firma.get("ad"), "donem": f"{cikti.AYLAR[ay - 1]} {yil}",
@@ -2740,6 +2741,7 @@ class Uygulama:
                                                     "donem_klasoru", "tebligat_klasoru")}
         self.komut = k
         self.komut_sira = None
+        self.ae_getir = True
         self._komut_gecmise_yaz()
         # kullanıcının komuttan önceki seçimleri geri gelir; koşu sırasında kendisi değiştirdiyse onun değişikliği kalır
         o, c, self.komut_onceki, self.komut_ayar = self.komut_onceki, self.komut_ayar, None, None
@@ -3199,7 +3201,8 @@ class Uygulama:
         firma = {"ad": t["ad"], "klasor": t["klasor"], "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t.get("unvan", ""),
                  "luca_sirket_id": t.get("luca") or ""}
         self.son_kosu_firma = t["id"]
-        secim.update({"firma": firma, "ay": ay, "yil": yil, "earsiv_gib": self.earsiv_gib.get(), "pdf": self.pdf.get()})
+        secim.update({"firma": firma, "ay": ay, "yil": yil, "earsiv_gib": self.earsiv_gib.get(), "pdf": self.pdf.get(),
+                      "ae_getir": getattr(self, "ae_getir", True)})
         son = [t["id"]] + [i for i in self.ayarlar.get("son_firmalar", []) if i != t["id"]]
         self.ayarlar["son_firmalar"] = son[:6]
         try:
@@ -3318,7 +3321,7 @@ class Uygulama:
                 self.luca_giris_ac(sonra=self._toplu_baslat)
                 return
         ay, yil = self._donem()
-        ayarlar_ = {"earsiv_gib": self.earsiv_gib.get(), "pdf": self.pdf.get()}      # onaydaki değerler sabitlenir
+        ayarlar_ = {"earsiv_gib": self.earsiv_gib.get(), "pdf": self.pdf.get(), "ae_getir": True}      # onaydaki değerler sabitlenir
         plan, atlanan = self._toplu_plan_sorgu(idler, secim, sor=True)
         if not plan:
             messagebox.showwarning("Toplu sorgula", "Sorgulanacak firma kalmadı.\n\n" + "\n".join(f"• {a}: {n}" for a, n in atlanan), parent=self.kok)
@@ -3598,7 +3601,8 @@ class Uygulama:
                               "istenen": [k for k in gecerli if k in sorgular], "baslangic": simdi}
                 self._yaz(f"Komut alındı (komut.py): toplu sorgu — {len(plan)} firma — {donem} — {', '.join(self.komut['istenen'])}")
                 self._toplu_calistir("sorgu", plan, atlanan, ay, yil, {"earsiv_gib": istek.get("earsiv_gib", True) is not False,
-                                                                       "pdf": istek.get("pdf") is True}, komut=True)
+                                                                       "pdf": istek.get("pdf") is True,
+                                                                       "ae_getir": istek.get("ae_getir", True) is not False}, komut=True)
             else:
                 if self.emk is not True:
                     return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")

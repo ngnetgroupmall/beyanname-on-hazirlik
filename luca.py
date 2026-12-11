@@ -1154,7 +1154,8 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
                     else if (t === 'error') {
                         // Ekranın gün gün döngüsü bitiş gününden bir SONRAKİ günü de sorguluyor; aralık dışındaki günün hatası sayılmaz
                         const sg = /Sorgulama Tarihi/i.test(s) ? gun(s) : '';
-                        if (/aralığında\\s+(fatura|belge)\\s+bulunamad/i.test(s) || (sg && (sg < basG || sg > bitG))) d.bos_gun++;
+                        // boş gün: "aralığında fatura bulunamadı" / e-arşivde "aralığında … E-Arşiv Fatura bulunmamaktadır" (11.12.2026)
+                        if (/aralığında[\\s\\S]{0,80}?(fatura|belge)\\s+bulun(amad|mamakta)/i.test(s) || (sg && (sg < basG || sg > bitG))) d.bos_gun++;
                         else { d.hata++; if (d.hatalar.length < 5) d.hatalar.push(temiz(s)); }
                     }
                 }
@@ -1245,6 +1246,8 @@ def ae_getir(pg, fr, tur, sirket_id, donem_id, bas, bit, gunluk, iptal=lambda: F
                     "not": f"Luca 'GİB'den Getir' {neden}; işlem kesildi (kısmi kayıt olmuş olabilir)."}
     sonuc = {"tamam": True, "kaydedilen": d["kaydedilen"], "kayitli": d["kayitli"], "bulunan": d.get("bulunan"), "hata": d["hata"],
              "hatalar": d.get("hatalar") or [], "not": ""}
+    if d.get("bulunan") is None and d.get("bos_gun") and not d["hata"] and not d.get("kesildi"):
+        sonuc["bulunan"] = d["bulunan"] = 0         # her gün "belge yok" döndü: sorgu tamam, belge yok (e-arşivde [OK] satırı gelmiyor)
     if d.get("kesildi") or d["hata"] or d.get("bulunan") is None:
         sonuc["tamam"] = False
         sonuc["not"] = ("Luca 'GİB'den Getir' hata verdi" + (" ve işlemi kesti" if d.get("kesildi") else "")

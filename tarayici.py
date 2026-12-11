@@ -1280,16 +1280,17 @@ class Isci:
                  "Matrah %18-20": m20, "KDV %18-20": k20, "Matrah %8-10": m10, "KDV %8-10": k10, "Matrah %1": m1, "KDV %1": k1}
         return [deger.get(k, "") for k in kolonlar] + [pdf_s, xml_s]
 
-    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad):
+    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad, toplam_sn=2700, bitis=None):
         """Luca'da 'GİB'den Getir' (kullanıcı kararı 23.11.2026): beyan ayı + sonraki ayın 1'i–15'i (bugünü geçmez), ekranın kendi
         işleviyle; belgeler Luca'nın Akıllı Entegrasyon listesine eklenir (muhasebe fişi kesilmez). Döner: {not, sorun, tam}.
         Aynı firma/dönem/tür için sonuç 20 dk saklanır: otomatik tekrar denemeleri getirmeyi yeniden BAŞLATMAZ (kısmi kayıttan
-        sonra üst üste getirme olmasın)."""
+        sonra üst üste getirme olmasın; önbellekten dönen sonuçta "onbellek": True). Ek alanlar (11.12.2026): "eksik" (getirilmeyen
+        ya da atlanan aralık var), "yeni" (bu getirmede eklenen). bitis: time.monotonic() son tarihi (tüm çağrılara ortak süre)."""
         onbellek = self.__dict__.setdefault("_getir_onbellek", {})
         k = (str(sid), yil, ay, ekran_tur)
         e = onbellek.get(k)
         if e and time.time() - e[0] < 1200:
-            return e[1]
+            return {**e[1], "onbellek": True}
         araliklar, notlar = luca_sorgu.utts_araliklari(ay, yil)
         yapilan, sorun, yeni, kayitli = [], False, 0, 0
         try:
@@ -1299,9 +1300,17 @@ class Isci:
                 if d_bas and d_bit and not (d_bas <= bas and bit <= d_bit):
                     notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y} Luca'da açık mali dönemin dışında; bu aralık getirilmedi.")
                     continue
+                if bitis is not None:
+                    kalan = bitis - time.monotonic()
+                    if kalan < 60:
+                        notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y}: süre doldu, getirilmedi.")
+                        if bas.month == ay:
+                            sorun = True
+                        break
+                    toplam_sn = min(toplam_sn, int(kalan))
                 fr = luca.ae_belge_ekrani(pg, sid, donem_id, ekran_tur)
                 self._log(f"  {ad}: Luca'da GİB'den getiriliyor ({bas:%d.%m.%Y}–{bit:%d.%m.%Y})…")
-                r = luca.ae_getir(pg, fr, ekran_tur, sid, donem_id, bas, bit, self._log, self._iptal_mi, ad=ad + ": ")
+                r = luca.ae_getir(pg, fr, ekran_tur, sid, donem_id, bas, bit, self._log, self._iptal_mi, toplam_sn=toplam_sn, ad=ad + ": ")
                 yeni += r["kaydedilen"]
                 kayitli += r["kayitli"]
                 if r["tamam"]:
@@ -1318,7 +1327,8 @@ class Isci:
             notlar.append("Luca 'GİB'den Getir' yapılamadı: " + str(e).splitlines()[0][:200])
         metin = (f"Luca'da GİB'den Getir yapıldı ({', '.join(yapilan)}): {yeni} yeni belge, {kayitli} zaten kayıtlı. " if yapilan else "") \
             + " ".join(notlar)
-        sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun}
+        sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun, "eksik": len(yapilan) < len(araliklar),
+                 "yeni": yeni}
         self._log(f"  {ad}: " + (sonuc["not"] or "GİB'den getirilecek aralık yok."))
         onbellek[k] = (time.time(), sonuc)
         return sonuc
@@ -1537,7 +1547,52 @@ class Isci:
                                         bool(durum["durdu"] or baska or liste_okunamadi or getir["sorun"]), notlar, "Belge yok.")
 
     # ------------------------------------------------------------ asıl iş
-    def _luca_sorgu(self, anahtar, f, ay, yil, dosyalar):
+    def _luca_ae_on_getir(self, pg, sid, anahtar, ay, yil, ad):
+        """luca_ae_alis/satis'tan önce Luca'da 'GİB'den Getir' (kullanıcı kararı 11.12.2026: AE listesi yalnız Luca'ya getirilmiş
+        belgeleri gösterir; getirme Luca'nın AE listesine yazar, muhasebe fişi KESMEZ). E-fatura sonra e-arşiv; aralıklar ve 20 dk
+        önbellek _luca_getir'de (fatura yedeğiyle ortak). Döner: {"efatura": {not, sorun, tam}, "earsiv": {...}, "tam": bool}."""
+        yon = "alis" if anahtar == "luca_ae_alis" else "satis"
+        donem_id = luca.firma_sec(pg, sid, yil, ay, self._log, self._iptal_mi)
+        bitis = time.monotonic() + 1200             # yön başına toplam 20 dk (iki tür × iki aralık)
+        sonuc = {}
+        for tur in ("efatura", "earsiv"):
+            ekran = luca.AE_BELGE_TURLERI[(yon, tur)]
+            r = self._luca_getir(pg, sid, donem_id, ekran, ay, yil, f"{ad} ({tur})", toplam_sn=1200, bitis=bitis)
+            sonuc[tur] = r
+            if r["sorun"] and not r.get("onbellek") and not self._luca_kontrol():
+                self.__dict__.get("_getir_onbellek", {}).pop((str(sid), yil, ay, ekran), None)     # oturum kaybı sonucu saklanmasın
+                raise LucaOturumYok("Luca oturumu GİB'den Getir sırasında düştü")
+        sonuc["tam"] = all(sonuc[t]["tam"] and not sonuc[t].get("eksik") for t in ("efatura", "earsiv"))
+        return sonuc
+
+    @staticmethod
+    def _ae_getir_isaretle(s, getir):
+        """AE sorgu sonucuna GİB'den Getir durumunu yazar. getir None: kapalıydı."""
+        if getir is None:
+            s["mesaj"] = "GİB'den Getir yapılmadı (kapalı); yalnız Luca'ya daha önce getirilmiş belgeler. " + s["mesaj"]
+            return s
+        s["getir"] = {"tam": getir["tam"], **{t: {k: getir[t].get(k) for k in ("not", "sorun", "eksik", "yeni", "onbellek")}
+                                              for t in ("efatura", "earsiv")}}
+        ad = {"efatura": "e-fatura", "earsiv": "e-arşiv"}
+        sorunlu = [t for t in ("efatura", "earsiv") if getir[t]["sorun"] or not getir[t]["tam"] or getir[t].get("eksik")]
+
+        def not_(t):
+            return (getir[t]["not"] or "") + (" (son 20 dk içinde yapılmış getirmenin sonucu)" if getir[t].get("onbellek") else "")
+        if not sorunlu:
+            s["mesaj"] += " " + " ".join(f"{ad[t]}: {not_(t)}" for t in ("efatura", "earsiv") if getir[t]["not"])
+            s["kapsam"] = str(s.get("kapsam") or "").replace("(Luca'ya getirilmiş belgeler)", "(Luca'da GİB'den getirildikten sonra)")
+            if s["durum"] == "kayit_yok":
+                s["mesaj"] = "Luca'da GİB'den Getir yapıldı; bu ay için belge yok."
+            return s
+        uyari = "UYARI: GİB'den Getir tamamlanamadı (" + "; ".join(f"{ad[t]}: {not_(t) or 'yapılamadı'}" for t in sorunlu) + \
+            "); liste eksik olabilir — 20 dk sonra yeniden çalıştırın. "
+        s["mesaj"] = uyari + s["mesaj"]
+        s["kapsam"] = str(s.get("kapsam") or "") + " — " + ", ".join(ad[t] for t in sorunlu) + " getirilemedi"
+        if s["durum"] == "kayit_yok":           # boş liste + getirilemedi: "belge yok" demek yanlış güven verir
+            s["durum"] = "hata"
+        return s
+
+    def _luca_sorgu(self, anahtar, f, ay, yil, dosyalar, secim=None):
         ad = luca_sorgu.AD[anahtar]
         sid = str(f.get("luca_sirket_id") or "").strip()
         if not sid:
@@ -1545,9 +1600,15 @@ class Isci:
         pg = luca.luca_sayfasi(self.ctx)
         if pg is None or pg.frame(name="frm4") is None:
             raise LucaOturumYok("Luca penceresi açık değil")
+        ae = anahtar in ("luca_ae_alis", "luca_ae_satis")
+        getir = None
         try:
+            if ae and (secim or {}).get("ae_getir", True) is not False:
+                getir = self._luca_ae_on_getir(pg, sid, anahtar, ay, yil, ad)
             s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi,
                                            onbellek=self._luca_onbellek)
+            if ae:
+                s = self._ae_getir_isaretle(s, getir)
         except luca.Iptal:
             raise
         except luca.LucaHatasi as e:
@@ -1594,7 +1655,7 @@ class Isci:
         if anahtar == "mihsap_ent":
             return mihsap_masaustu.calistir(self.p, f, ay, yil, self._log, self._iptal_mi)
         if anahtar in LUCA_SORGULARI:
-            return self._luca_sorgu(anahtar, f, ay, yil, dosyalar)
+            return self._luca_sorgu(anahtar, f, ay, yil, dosyalar, secim)
         if anahtar in MIHSAP_SORGULARI:
             return mihsap.calistir(anahtar, self.ctx, f, ay, yil, self._log, self._iptal_mi)
         ctx, mid, iptal = self.ctx, f["emukellef_id"], self._iptal_mi

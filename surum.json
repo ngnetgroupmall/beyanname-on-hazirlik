@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.11.1",
+  "surum": "2026.12.11.2",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "769d8fbb6ee41b09ece465ddceeb2ea4b0de88ec31bf57676113c7eaebed3ec9",
@@ -13,21 +13,21 @@
     "giris_kasasi.py": "dd5548bc6b2a7a4ced92f51935a90c00cbe9337cd1161f01a20afeae20bea992",
     "guncelle.py": "71b75433c720904cf041ca7a1a08ee4b72305696ae622aee2736ba4566fcb27c",
     "kdv_kar.py": "4a9e8a94b32a2acaf8bc6c18930bc536fb832f400c0fc1e6f10e2048b29719e9",
-    "komut.py": "69d00f8a4aa7b2d8e9121c8d0b11ae4e45ddb162a8ab4ddb534ebe8735a27549",
+    "komut.py": "7f08bc661c4f29047d28e9900f6ef1165fb575bc3cc8da916ff22144a4e849f7",
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",
-    "luca.py": "8a4fb98ed02664c4fccdc956b8c509d1976fb9d98d2d66b85a2064bbb4a3baa9",
+    "luca.py": "fe7c3a5a42a73b8cc3f64e4f7b1c0a072805a874c089c14f9e706aa09eee73fd",
     "luca_havuz.py": "e962ce942b91255106315571e4b290881e5659d5aacfb065d8a813831ade6b87",
     "luca_islem.py": "b463cd89fd21dfdd735e1c02f85a44c291e3025bfaec6a7839c8a7ab75d8e76a",
     "luca_kasasi.py": "da66957edfd8a6918e3189863564956b232fc1315d6823acecc538c0b8241d3b",
-    "luca_sorgu.py": "5a1a56c59eb18f797fba06ddfe0bed4020c7aa91db4a5534103e25796d8ea231",
+    "luca_sorgu.py": "1924cbc51330df8b8041cb800c39d5dd5e0f764ed96f76b006d117b9efd5ec71",
     "mihsap.py": "6b296da27eecef2710ad0ea8476e746723c30abe2d31c66a288e72e0634e7620",
     "mihsap_kasasi.py": "7e21527e4f93da58515fe2524f9410e876615c00a998a51e64b5b87c3cdfdfb7",
     "mihsap_masaustu.py": "4e8d43f4883329f48a6ddcde2a78703f9092779707b3d8b333f272cfbd5207fc",
-    "onhazirlik.py": "e45660e565cf97f36a722dc803359452fd7a69fcbc848789d00facea1e270a15",
+    "onhazirlik.py": "98f8a42ef58171384a778c17d5bdb5d0ef8cd8e5ccd1a229aec88f6a69c077e5",
     "ozet.py": "e429b249b384e3166031b904a0a5ae64bb38d7c401dc51d57a7c66b56cf2021e",
     "pano.py": "97521092865cfc92d14d12bbd7552ca3ef914b327102310174f33d19a1ff8d97",
     "takip.py": "80217c157211e356208b7eddab081347cb8ac3dcd042c47562d9f4ae0151a4a7",
-    "tarayici.py": "9a9fd2889577b758e5b4b489c3038565a7efb67cb7a3685fb5f841b8b487afd0",
+    "tarayici.py": "ac06ba74d1d315474ed711304383ac188c8ec1de64b023059abc3249c0c9291f",
     "totp_kasasi.py": "7074b874e16e873df6033c1cdc5e1ff1717ed8967f7bce63b904a2745dbf01ee"
   }
 }

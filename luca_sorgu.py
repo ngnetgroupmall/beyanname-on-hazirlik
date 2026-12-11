@@ -218,6 +218,43 @@ def ae_tablosu(liste):
     return kolonlar, tablo
 
 
+def ae_tekillestir(tablo):
+    """AE tablosunda aynı belgenin birden çok kaynaktan gelen satırlarını (ör. TÜRMOB + 'GİB'den Getir' kopyası) teke indirir
+    (11.12.2026). Anahtar ETTN; yoksa (VKN 10 haneye tamamlanmış, belge no). Tutulan: fiş no dolu olan, eşitse GİB dışı kaynak
+    (GİB kopyası kilitli kalır, TÜRMOB ekranından muhasebeleşir), eşitse ilk. Kaynak ve iptal/itiraz metinleri birleşir; kolonlar
+    aynı kalır (ozet indeksle okur). Döner: (tablo, mükerrer satır sayısı, iki ayrı fişte görünen belgeler)."""
+    def anahtar(r):
+        if r[9].strip():
+            return ("ettn", r[9].strip().lower())
+        if r[1].strip() and r[2].strip():
+            return ("no", r[2].strip().zfill(10), r[1].strip().upper())
+        return None
+    gruplar, sira = {}, []
+    for r in tablo:
+        k = anahtar(r)
+        if k is None:
+            sira.append([r])
+            continue
+        if k not in gruplar:
+            gruplar[k] = []
+            sira.append(gruplar[k])
+        gruplar[k].append(r)
+    out, mukerrer, iki_fis = [], 0, []
+    for g in sira:
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        mukerrer += len(g) - 1
+        sec = sorted(g, key=lambda r: (not r[7].strip(), r[5].startswith("GİB")))[0][:]
+        sec[5] = " + ".join(dict.fromkeys(r[5] for r in g if r[5]))
+        sec[8] = " / ".join(dict.fromkeys(r[8] for r in g if r[8].strip()))
+        fisler = list(dict.fromkeys(r[7].strip() for r in g if r[7].strip()))
+        if len(fisler) > 1:
+            iki_fis.append(f"{sec[1]} (fiş {', '.join(fisler)})")
+        out.append(sec)
+    return out, mukerrer, iki_fis
+
+
 # ================================================================ çalıştırma
 def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, onbellek=None):
     """Luca'da firma/dönem açılır, sorgu çalışır. Döner: (sonuç, dosya | None).
@@ -304,6 +341,7 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, 
         liste = luca.akilli_entegrasyon_listesi(ctx, pg, sirket_id, yon, ay_bas, ay_bit, iptal)
         kapsam = f"Belge tarihi {ay_adi} (Luca'ya getirilmiş belgeler)"
         kolonlar, tablo = ae_tablosu(liste)
+        tablo, mukerrer, iki_fis = ae_tekillestir(tablo)
         if not tablo:
             return emukellef._sonuc(ad, kapsam, "kayit_yok", "Luca Akıllı Entegrasyon'da bu ay için belge yok "
                                     "(Luca'da 'Belgeleri Getir' yapılmamış olabilir).", kolonlar), None
@@ -316,6 +354,10 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, 
         son_tarih = max((r[0][6:10] + r[0][3:5] + r[0][:2] for r in tablo if len(r[0]) == 10), default="")
         if son_tarih:
             mesaj += f" Son belge tarihi {son_tarih[6:8]}.{son_tarih[4:6]}.{son_tarih[:4]}."
+        if mukerrer:
+            mesaj += f" {mukerrer} mükerrer satır (aynı belge iki kaynakta, ör. TÜRMOB + GİB) teke indirildi."
+        if iki_fis:
+            mesaj = "ACİL: aynı belge iki ayrı fişte: " + "; ".join(iki_fis[:5]) + (" …" if len(iki_fis) > 5 else "") + ". " + mesaj
         return emukellef._sonuc(ad, kapsam, "veri", mesaj, kolonlar, tablo), None
 
     if anahtar == "luca_utts":
