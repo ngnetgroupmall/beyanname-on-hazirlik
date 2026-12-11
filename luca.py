@@ -591,9 +591,9 @@ def _baslik(pg, sayfa="luca.do", json_mu=False):
     return b
 
 
-def _json_post(ctx, pg, yol, veri, sayfa="raporKebir.do"):
+def _json_post(ctx, pg, yol, veri, sayfa="raporKebir.do", zaman_ms=120_000):
     r = ctx.request.post(_taban(pg) + yol, data=json.dumps(veri, ensure_ascii=False),
-                         headers=_baslik(pg, sayfa, json_mu=True), timeout=120_000)
+                         headers=_baslik(pg, sayfa, json_mu=True), timeout=zaman_ms)
     if r.status != 200:
         raise LucaHatasi(f"{yol}: HTTP {r.status}")
     try:
@@ -602,8 +602,8 @@ def _json_post(ctx, pg, yol, veri, sayfa="raporKebir.do"):
         raise LucaHatasi(f"{yol}: JSON yerine başka yanıt geldi (Luca oturumu düşmüş olabilir).")
 
 
-def donem_bilgisi(ctx, pg, sirket_id, donem_id):
-    d = _json_post(ctx, pg, "genel/donem_getir.jq", {"donem_id": str(donem_id), "sirket_id": str(sirket_id)}, "luca.do")
+def donem_bilgisi(ctx, pg, sirket_id, donem_id, zaman_ms=120_000):
+    d = _json_post(ctx, pg, "genel/donem_getir.jq", {"donem_id": str(donem_id), "sirket_id": str(sirket_id)}, "luca.do", zaman_ms)
     if not isinstance(d, dict) or str(d.get("sirket_id")) != str(sirket_id) or str(d.get("donem_id")) != str(donem_id):
         raise LucaHatasi("Luca dönem bilgisi beklenen firma/dönemle eşleşmedi.")
     return d
@@ -800,36 +800,57 @@ RAPOR_ARA_SN = (2, 4, 8, 15, 20, 20, 30, 30, 30, 30)   # denemeler arasındaki b
 RAPOR_DENEME = len(RAPOR_ARA_SN) + 1
 
 
-def rapor_al(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal=lambda: False, zaman_asimi_sn=300, ad="rapor"):
+RAPOR_TOPLAM_SN = 900          # bir raporun tüm denemeleri dahil üst süresi (11.12.2026: tek rapor 11 deneme x 300 sn = 55 dk sürebiliyordu)
+
+
+def rapor_al(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal=lambda: False, zaman_asimi_sn=300, ad="rapor",
+             toplam_sn=RAPOR_TOPLAM_SN):
     """Luca yeni rapor sistemi: isteği gönderir, hazır olmasını bekler, dosyayı indirir. (bayt, dönem bilgisi) döner.
     Luca işi dosya üretmeden bitirirse (RaporHazirlanamadi) rapor yeniden istenir: firmada o rapor uzun süredir alınmamışsa
-    ilk istek böyle bitiyor, sonraki başarılı oluyor."""
+    ilk istek böyle bitiyor, sonraki başarılı oluyor. Tüm denemeler, bekleme ve indirme toplam_sn ile sınırlıdır (tek bitiş zamanı)."""
+    bitis = time.monotonic() + toplam_sn
     for deneme in range(1, RAPOR_DENEME + 1):
+        kalan = bitis - time.monotonic()
+        if kalan <= 5:
+            raise LucaHatasi(f"{ad}: {toplam_sn} sn içinde alınamadı ({deneme - 1} deneme).")
         try:
-            return _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal, zaman_asimi_sn, ad)
+            return _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal, min(zaman_asimi_sn, kalan), ad,
+                               bitis=bitis)
         except RaporHazirlanamadi:
             if deneme == RAPOR_DENEME:
                 raise
             gunluk(f"Luca: {ad} henüz hazırlanamadı (firmada bu rapor uzun süredir alınmadıysa ilk istekler boş döner, "
                    f"1 dakikayı bulabilir); yeniden isteniyor ({deneme + 1}/{RAPOR_DENEME})…")
-            son = time.time() + RAPOR_ARA_SN[deneme - 1]
-            while time.time() < son:
+            son = min(time.monotonic() + RAPOR_ARA_SN[deneme - 1], bitis)
+            while time.monotonic() < son:
                 if iptal():
                     raise Iptal("İptal edildi.")
                 time.sleep(0.5)
 
 
-def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal=lambda: False, zaman_asimi_sn=300, ad="rapor"):
-    """Tek rapor isteği (bkz. rapor_al). E-posta ile gönderme seçenekleri HİÇBİR ZAMAN kullanılmaz (email_gonder boş bırakılır)."""
+def _kalan_ms(bitis, ust_ms):
+    """İstek zaman aşımı: ust_ms ile raporun tek bitiş zamanına kalan sürenin küçüğü (en az 5 sn)."""
+    if bitis is None:
+        return ust_ms
+    kalan = bitis - time.monotonic()
+    if kalan <= 0:
+        raise LucaHatasi("rapor için ayrılan toplam süre doldu.")
+    return max(5_000, min(ust_ms, int(kalan * 1000)))
+
+
+def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, iptal=lambda: False, zaman_asimi_sn=300, ad="rapor",
+                bitis=None):
+    """Tek rapor isteği (bkz. rapor_al). E-posta ile gönderme seçenekleri HİÇBİR ZAMAN kullanılmaz (email_gonder boş bırakılır).
+    bitis: rapor_al'ın tek bitiş zamanı (time.monotonic); tüm HTTP istekleri ona kalan süreyle sınırlanır."""
     _acik_firma_dogrula(pg, sirket_id, donem_id)
     takip_govde = {"donem_id": str(donem_id), "params": {"raporTur": rapor_tur}}
-    donem = donem_bilgisi(ctx, pg, sirket_id, donem_id)
+    donem = donem_bilgisi(ctx, pg, sirket_id, donem_id, zaman_ms=_kalan_ms(bitis, 120_000))
     # İstekten ÖNCEKİ rapor kaydı: yeni raporu eskisinden ayırmanın tek yolu (başlangıç zamanı). Okunamazsa devam edilmez;
     # yoksa önceki (başka tarih aralıklı) hazır rapor "yeni" sanılıp indirilebilir.
     onceki = None
     for deneme in range(3):
         try:
-            onceki = _json_post(ctx, pg, "genel/rapor_takip.jq", takip_govde, sayfa) or {}
+            onceki = _json_post(ctx, pg, "genel/rapor_takip.jq", takip_govde, sayfa, zaman_ms=_kalan_ms(bitis, 120_000)) or {}
             break
         except LucaHatasi:
             time.sleep(1)
@@ -845,7 +866,7 @@ def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, ip
              "donem": json.dumps(donem_metin, ensure_ascii=False, separators=(",", ":")),
              "form": json.dumps(form, ensure_ascii=False, separators=(",", ":"))}
     r = ctx.request.post(_taban(pg) + "jasper.jq?rapor_tur=" + rapor_tur, data=json.dumps(istek, ensure_ascii=False),
-                         headers=_baslik(pg, sayfa, json_mu=True), timeout=120_000)
+                         headers=_baslik(pg, sayfa, json_mu=True), timeout=_kalan_ms(bitis, 120_000))
     if r.status != 200:
         raise LucaHatasi(f"{ad}: rapor isteği HTTP {r.status}")
     try:
@@ -868,7 +889,7 @@ def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, ip
         if time.time() > son:
             raise LucaHatasi(f"{ad} {zaman_asimi_sn} sn içinde hazırlanmadı (son durum: {son_aciklama}).")
         time.sleep(1.5)
-        t = _json_post(ctx, pg, "genel/rapor_takip.jq", takip_govde, sayfa) or {}
+        t = _json_post(ctx, pg, "genel/rapor_takip.jq", takip_govde, sayfa, zaman_ms=_kalan_ms(bitis, 120_000)) or {}
         aciklama = t.get("durumAciklama") or ""
         durum = t.get("durum")
         yeni = t.get("baslangicTarihi") and t.get("baslangicTarihi") != onceki.get("baslangicTarihi")
@@ -889,7 +910,7 @@ def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, ip
             son_aciklama = aciklama
     r = ctx.request.post(_taban(pg) + "genel/rapor_indir.jq",
                          form={"donem_id": str(donem_id), "filename": f"{rapor_tur}_{donem.get('kisa_ad', '')}", "raporTur": rapor_tur},
-                         headers={"Referer": _taban(pg) + sayfa}, timeout=300_000)
+                         headers={"Referer": _taban(pg) + sayfa}, timeout=_kalan_ms(bitis, 180_000))
     bayt = r.body()
     if r.status != 200 or not bayt.startswith(b"PK"):
         raise LucaHatasi(f"{ad} indirilemedi (HTTP {r.status}, {len(bayt)} bayt).")

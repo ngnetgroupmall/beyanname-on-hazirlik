@@ -12,6 +12,7 @@ Kullanım (python -X utf8 komut.py ...):
   firmalar [arama]                       klasörü tanımlı firmalar (aramayla: tüm mükellef listesinde ünvan/VKN)
   calistir --firma <kısa ad|klasör|no> --ay 10 --yil 2026 --sorgu <anahtar> [<anahtar> ...] [--gib-yok] [--pdf] [--bekle 3600]
   toplu --ay 10 --yil 2026 --sorgu <anahtar> [...] [--firma <a> <b> ...] [--gib-yok] [--pdf]
+                                         --sorgu profilleri: kdv (KDV işi; bordro/6661/alındı/tahsilat hariç), muhsgk-seti
                                          firmalar sırayla (--firma yoksa programdaki 'sık kullanılan firmalar')
   indir --ay 10 --yil 2026 [--firma <a> <b> ...]
                                          verilen KDV1/KDV2/MUHSGK beyanname + tahakkuklarını indirir (Beyanname Takip de güncellenir)
@@ -169,6 +170,47 @@ def k_ac(a):
     return 0 if d and d["canli"] else 2
 
 
+def _pid_canli(pid):
+    r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True, errors="replace")
+    return f'"{pid}"' in (r.stdout or "")
+
+
+def k_bekci_yeniden(a):
+    """Programın takılma bekçisi çağırır (elle de kullanılabilir): verilen pid'deki takılı programı alt süreçleriyle (Chrome'lar)
+    zorla kapatır, kapandığını doğrular, sonra yeniden açar ve yeni kopyanın açıldığını doğrular. Sonuç günlüğe ve
+    komut\\bekci.txt'ye yazılır. Takılan komut yeniden çalıştırılmaz."""
+    kayit = KOMUT_KLASORU / "bekci.txt"
+
+    def not_(m):
+        yaz(m)
+        try:
+            with open(kayit, "a", encoding="utf-8") as g:
+                g.write(f"{time.strftime('%d.%m.%Y %H:%M:%S')} {m}\n")
+        except OSError:
+            pass
+    pid = int(a.pid)
+    d = durum_oku()
+    if d and d.get("pid") not in (None, pid):
+        not_(f"Durum dosyasındaki program pid'i {d.get('pid')} (beklenen {pid}); başka kopya çalışıyor, dokunulmadı.")
+        return 2
+    time.sleep(3)                                   # program son durum yazımını bitirsin
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    son = time.time() + 60
+    while _pid_canli(pid) and time.time() < son:
+        time.sleep(1)
+    if _pid_canli(pid):
+        not_(f"Takılan program (pid {pid}) kapatılamadı; elle kapatıp açın.")
+        return 2
+    time.sleep(15)                                  # durum.json 'canlı' sayılmaktan çıksın (CANLI_SN), tek kopya kilidi bırakılsın
+    sonuc = k_ac(a)
+    d = durum_oku()
+    if sonuc == 0 and d and d["canli"] and d.get("pid") not in (None, pid):
+        not_(f"Takılan program (pid {pid}) kapatıldı, yeniden açıldı (yeni pid {d.get('pid')}).")
+        return 0
+    not_(f"Takılan program (pid {pid}) kapatıldı ama yeniden açıldığı doğrulanamadı; 'komut.py ac' ile açın.")
+    return 2
+
+
 def k_yeniden(a):
     """Programı kapatıp yeniden açar (yeni kodun yüklenmesi için). Program meşgulse (sorgu, Luca işi) --bekle süresince boşalmasını
     bekler; boşalmazsa dokunmadan çıkar. Girişler açılışta otomatik yapılır (kayıtlı bilgi + Authenticator)."""
@@ -222,6 +264,9 @@ def k_sorgular(a):
     from tarayici import LUCA_SORGULARI, MIHSAP_SORGULARI, SORGULAR
     for k, ad in SORGULAR:
         yaz(f"{k:16} {ad}" + ("   [Luca]" if k in LUCA_SORGULARI else "   [Mihsap]" if k in MIHSAP_SORGULARI else ""))
+    yaz("\nProfiller (--sorgu ile, anahtarlarla birlikte de verilebilir):")
+    for k, ad in PROFILLER.items():
+        yaz(f"{k:16} {ad}")
     return 0
 
 
@@ -310,7 +355,31 @@ def _sonuc_yaz(k):
             yaz("  Atlanan: " + ", ".join(t["atlanan"]))
 
 
+KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat")       # onhazirlik.KDV_DISI ile aynı (kullanıcı kararı 10.12.2026)
+PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / Ödeme-Alındı / GİB tahsilat hariç",
+             "muhsgk-seti": "MUHSGK işi: muhsgk, luca_bordro, sgk6661, alindi, luca_kebir"}
+
+
+def sorgu_ac(liste):
+    """--sorgu değerlerindeki profil adlarını (kdv, muhsgk-seti) anahtarlara açar; sıra korunur, tekrar atılır."""
+    if not any(s in PROFILLER for s in liste):
+        return list(dict.fromkeys(liste))
+    sys.path.insert(0, str(KLASOR))
+    from tarayici import SORGULAR
+    tum = [k for k, _ in SORGULAR]
+    out = []
+    for s in liste:
+        if s == "kdv":
+            out += [k for k in tum if k not in KDV_DISI]
+        elif s == "muhsgk-seti":
+            out += [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir") if k in tum]
+        else:
+            out.append(s)
+    return list(dict.fromkeys(out))
+
+
 def k_calistir(a):
+    a.sorgu = sorgu_ac(a.sorgu)
     kayit, hata = firma_bul(a.firma)
     if hata:
         yaz(hata)
@@ -337,6 +406,7 @@ def _firma_idleri(degerler):
 
 
 def k_toplu(a):
+    a.sorgu = sorgu_ac(a.sorgu)
     if not (1 <= a.ay <= 12 and 2020 <= a.yil <= 2100):
         yaz("Geçersiz dönem.")
         return 2
@@ -374,6 +444,11 @@ def k_aktar(a):
 
 def k_luca(a):
     istek = {"tur": "luca", "islem": a.islem, "aciklama": a.aciklama or "", "yazma": bool(a.yazma), "ekran": bool(a.ekran)}
+    if getattr(a, "robot", None):
+        if not a.yazma:
+            yaz("--robot yalnız --yazma ile (LucaProxy robotuna giden istek okuma kipinde kesilir).")
+            return 2
+        istek["robot"] = a.robot
     if a.islem != "durum":
         if not (a.firma and a.ay and a.yil):
             yaz("--firma, --ay ve --yil gerekli (yanlış firmada çalışmamak için her işlem firmayı seçer).")
@@ -555,6 +630,9 @@ def main(argv=None):
     x = alt.add_parser("yeniden", help="programı kapatıp açar (yeni kod); meşgulse --bekle saniye boşalmasını bekler")
     x.add_argument("--bekle", type=int, default=0)
     x.set_defaults(f=k_yeniden)
+    x = alt.add_parser("bekci-yeniden", help="takılan programı (pid) zorla kapatıp yeniden açar (programın bekçisi çağırır)")
+    x.add_argument("--pid", type=int, required=True)
+    x.set_defaults(f=k_bekci_yeniden)
     alt.add_parser("sorgular").set_defaults(f=k_sorgular)
     x = alt.add_parser("firmalar")
     x.add_argument("arama", nargs="*")
@@ -607,6 +685,8 @@ def main(argv=None):
     x.add_argument("--ekran", action="store_true", help="durum/js: ekran görüntüsü de al")
     x.add_argument("--yazma", action="store_true", help="Luca'ya yazar (programda 'Luca yazma izni' açık olmalı)")
     x.add_argument("--diyalog", choices=["kabul", "reddet"], help="Luca onay pencerelerine cevap (kabul yalnız --yazma ile)")
+    x.add_argument("--robot", choices=["sgk"], help="LucaProxy robotu (localhost:15822) yalnız SGK işlerinde, --yazma ile; "
+                   "betikte yalnız SGK betikleri. Luca'nın GİB robotu kullanılmaz (kullanıcı kararı 11.12.2026)")
     x.add_argument("--zaman-asimi", type=int, default=900, help="sonucu en çok bu kadar bekle (sn)")
     x.add_argument("--oturum", choices=["oto", "ana"], help="ana: programın kendi Luca oturumunda (program boşalınca); "
                    "varsayılan: paralel Luca oturumunda (program meşgulken de; ayrı firmalar aynı anda)")

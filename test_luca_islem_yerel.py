@@ -36,9 +36,9 @@ class SahteCtx:
         self.izinler.append((tuple(izin), origin))
 
 
-def kur(yazma):
+def kur(yazma, robot=False):
     ctx = SahteCtx()
-    b = SimpleNamespace(ctx=ctx, yazma=yazma, engellenen=[], yazma_istekleri=0)
+    b = SimpleNamespace(ctx=ctx, yazma=yazma, robot=robot, engellenen=[], yazma_istekleri=0)
     dosya = Path(tempfile.mkdtemp()) / "ag.jsonl"
     luca_islem._ag_korumasi(b, dosya)
     return ctx, b, dosya
@@ -61,11 +61,40 @@ def test_okuma_kipinde_yerel_post_kesilir_govde_yazilmaz():
     assert "gizli123" not in metin and json.loads(metin.splitlines()[0])["govde_uzunluk"] == 20
 
 
-def test_yazma_kipinde_gecer_ve_sayilir():
-    ctx, b, _ = kur(True)
-    assert gonder(ctx, "http://localhost:15822/sgk/gonder", "POST", b"x") == "gecti"
+def test_yazma_kipinde_robot_bayragiyla_gecer_ve_sayilir():
+    ctx, b, _ = kur(True, robot=True)
+    assert gonder(ctx, "http://localhost:15822/Luca/jqRequest.do", "POST", b"x") == "gecti"
     assert gonder(ctx, "http://localhost:15822/test.json") == "gecti"
     assert b.yazma_istekleri == 1 and not b.engellenen
+
+
+def test_yazma_kipinde_robot_bayragi_yoksa_kesilir():
+    # 11.12.2026: Luca'nın GİB robotu (109 Sorgula) yazma kipli işte bile açılmamalı
+    ctx, b, _ = kur(True)
+    assert gonder(ctx, "http://localhost:15822/Luca/jqRequest.do", "POST", b"x") == "kesildi"
+    assert gonder(ctx, "http://localhost:15822/test.json") == "gecti"
+    assert b.yazma_istekleri == 0 and "robot bayrağı yok" in b.engellenen[0]
+
+
+def test_robot_yalniz_lucaproxy_portuna():
+    ctx, b, _ = kur(True, robot=True)
+    assert gonder(ctx, "http://localhost:8080/baska", "POST", b"x") == "kesildi"
+    assert gonder(ctx, "http://localhost:15822/Luca/jqRequest.do", "POST", b"x") == "gecti"
+
+
+def test_okuma_kipinde_robot_bayragi_ise_yaramaz():
+    ctx, b, _ = kur(False, robot=True)
+    assert gonder(ctx, "http://localhost:15822/Luca/jqRequest.do", "POST", b"x") == "kesildi"
+
+
+def test_robot_izni_kurallari():
+    ri = luca_islem.robot_izni
+    assert ri({"robot": "sgk", "yazma": True, "islem": "betik", "dosya": "D:/x/scripts/luca_betik/esgk_rapor_sorgu.py"})
+    assert not ri({"robot": "sgk", "yazma": True, "islem": "betik", "dosya": "D:/x/scripts/luca_betik/kdv1_islem.py"})
+    assert ri({"robot": "sgk", "yazma": True, "islem": "js"})
+    assert not ri({"robot": "sgk", "yazma": False, "islem": "js"})
+    assert not ri({"robot": "gib", "yazma": True, "islem": "js"})
+    assert not ri({"yazma": True, "islem": "js"})
 
 
 def test_diger_hostlar_eskisi_gibi():

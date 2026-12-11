@@ -36,6 +36,21 @@ OKUMA_DESENI = re.compile(r"(validate|kontrol|check|liste|list|getir|get|rapor|r
 # Okuma kipinde yalnız bu salt okunur yollar geçer; gerisi (POST dahil) kesilir. Gövdesi (SGK şifreleri olabilir) günlüğe yazılmaz.
 YEREL_HOSTLAR = ("localhost", "127.0.0.1", "::1", "[::1]")
 YEREL_OKUMA_YOLLARI = ("/test.json",)
+# Kullanıcı kararı 11.12.2026: Luca'nın GİB robotu (KDV1 109 "Sorgula" vb.) firma adına Dijital VD'ye girip elle doğrulama kodu
+# istiyor; kullanılmaz. Robot (LucaProxy) yalnız SGK işlerinde, istekte açık "robot": "sgk" (komut.py luca --robot sgk) + yazma
+# kipiyle, yalnız LucaProxy portuna ve — betikse — aşağıdaki SGK betikleriyle açılır. GİB ve SGK robotu aynı uca
+# (/Luca/jqRequest.do) gittiğinden ayrım istek bayrağıyla yapılır.
+ROBOT_PORT = luca.YEREL_YARDIMCI_PORT
+SGK_BETIKLERI = ("esgk_rapor_sorgu.py", "sgk_ise_giris_pdf.py")
+
+
+def robot_izni(istek):
+    """İstek LucaProxy robotuna yazma isteği atabilir mi: robot == 'sgk', yazma kipi ve (betikse) SGK betiği."""
+    if istek.get("robot") != "sgk" or not istek.get("yazma"):
+        return False
+    if istek.get("islem") == "betik":
+        return Path(str(istek.get("dosya") or "")).name in SGK_BETIKLERI
+    return istek.get("islem") in ("js", "ekran")
 YAZMA_DESENI = re.compile(r"(kaydet|save|sil|delete|guncelle|update|insert|ekle|onay|gonder|send|kes|iptal|aktar)", re.I)
 GIZLI_ALAN = re.compile(r'("?(?:[a-z_]*(?:sifre|parola|password|pass|kullanici_kodu|gib_kullanici)[a-z_]*)"?\s*[:=]\s*)("[^"]*"|[^&,}\s]*)', re.I)
 
@@ -68,6 +83,7 @@ class Baglam:
         self.istek, self.klasor, self._gunluk, self._iptal = istek, klasor, gunluk, iptal
         self.param = istek.get("param") or {}
         self.yazma = bool(istek.get("yazma"))
+        self.robot = robot_izni(istek)              # LucaProxy robotuna (localhost:15822) yazma isteği: yalnız SGK, açık bayrakla
         self.sirket_id, self.donem_id, self.firma = str(istek.get("sirket_id") or ""), None, None
         self.ekranlar, self.diyaloglar, self.engellenen, self.yazma_istekleri, self.yeni_pencereler = [], [], [], 0, []
         self.notlar = []
@@ -160,7 +176,8 @@ def _ag_korumasi(b, ag_dosyasi):
         u = urlparse(r.url)
         if (u.hostname or "") in YEREL_HOSTLAR:      # yerel yardımcı (LucaProxy): Luca dalından önce, ayrı kural
             okuma = r.method in ("GET", "HEAD", "OPTIONS") and u.path in YEREL_OKUMA_YOLLARI
-            gecti = bool(b.yazma or okuma or r.method == "OPTIONS")
+            robot = bool(b.yazma and b.robot and u.port == ROBOT_PORT)
+            gecti = bool(robot or okuma or r.method == "OPTIONS")
             try:
                 govde_uzunluk = len(r.post_data_buffer or b"")
             except Exception:
@@ -172,7 +189,10 @@ def _ag_korumasi(b, ag_dosyasi):
             except OSError:
                 pass
             if not gecti:
-                b.engellenen.append(f"{r.method} yerel:{u.port}{u.path} (LucaProxy; okuma kipi)")
+                neden = ("okuma kipi" if not b.yazma else
+                         "robot bayrağı yok (LucaProxy robotu yalnız SGK işlerinde --yazma --robot sgk ile; GİB robotu kullanılmaz)"
+                         if not b.robot else f"LucaProxy portu değil ({ROBOT_PORT} bekleniyor)")
+                b.engellenen.append(f"{r.method} yerel:{u.port}{u.path} (LucaProxy; {neden})")
                 return route.abort()
             if b.yazma and r.method not in ("GET", "HEAD", "OPTIONS"):
                 b.yazma_istekleri += 1

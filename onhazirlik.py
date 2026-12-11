@@ -94,7 +94,11 @@ KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661":
            "luca_ae_alis": "Akıllı Ent. alış belgeleri", "luca_ae_satis": "Akıllı Ent. satış belgeleri", "luca_bordro": "Bordro dökümü",
            "luca_utts": "UTTS akaryakıt (GİB'den getir)",
            "mihsap_satis": "Z raporları / satış belgeleri", "mihsap_alis": "Alış fişleri (kâğıt)", "mihsap_ent": "Entegratör red / iptal"}
-HAZIR = [("Tümü", [k for k, _ in SORGULAR]), ("Yalnız faturalar", GRUPLAR[1][1]),
+# KDV işinde gerekmeyen sorgular (kullanıcı kararı 10.12.2026): varsayılanda işaretsiz; bordro/6661/alındı MUHSGK'da istenir
+KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat")
+HAZIR = [("KDV (varsayılan)", [k for k, _ in SORGULAR if k not in KDV_DISI]),
+         ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir") if k in dict(SORGULAR)]),
+         ("Tümü", [k for k, _ in SORGULAR]), ("Yalnız faturalar", GRUPLAR[1][1]),
          ("Beyanname + ödemeler", GRUPLAR[0][1] + GRUPLAR[2][1]), ("Yalnız GİB yazışmaları", GRUPLAR[5][1]),
          ("Yalnız Luca", GRUPLAR[6][1]), ("Luca hariç", [k for k, _ in SORGULAR if k not in LUCA_SORGULARI]), ("Hiçbiri", [])]
 # durum -> (yazı rengi, zemin, sembol)
@@ -301,22 +305,29 @@ def dugme(ust, metin, komut, ana=False, kucuk=False, zemin=None):
 
 # ================================================================ klasör eşleme penceresi
 SECIM_ANAHTARI = "indirilecekler"
+SECIM_SURUMU = 2              # 2: KDV dışı sorgular (KDV_DISI) varsayılanda ve eski kayıtlarda işaretsiz (11.12.2026)
 
 
 def secim_kaydi_oku(ayarlar):
-    """Ayarlardaki kayıtlı "İndirilecekler" seçimi -> {secili, bilinen, earsiv_gib, pdf, tarih} ya da kayıt yoksa/bozuksa None."""
+    """Ayarlardaki kayıtlı "İndirilecekler" seçimi -> {secili, bilinen, earsiv_gib, pdf, tarih, goc} ya da kayıt yoksa/bozuksa None.
+    Sürümü SECIM_SURUMU'ndan eski kayıtta KDV_DISI sorgular seçimden çıkarılır (goc=True; çağıran kaydı yeni sürümle yazar)."""
     k = ayarlar.get(SECIM_ANAHTARI) if isinstance(ayarlar, dict) else None
     if not isinstance(k, dict) or not isinstance(k.get("secili"), list) or not isinstance(k.get("bilinen"), list):
         return None
     gecerli = {a for a, _ in SORGULAR}
-    return {"secili": [a for a in k["secili"] if a in gecerli], "bilinen": [a for a in k["bilinen"] if a in gecerli],
-            "earsiv_gib": bool(k.get("earsiv_gib", True)), "pdf": bool(k.get("pdf", False)), "tarih": str(k.get("tarih") or "")[:10]}
+    secili = [a for a in k["secili"] if a in gecerli]
+    goc = not isinstance(k.get("surum"), int) or k["surum"] < SECIM_SURUMU
+    if goc:
+        secili = [a for a in secili if a not in KDV_DISI]
+    return {"secili": secili, "bilinen": [a for a in k["bilinen"] if a in gecerli],
+            "earsiv_gib": bool(k.get("earsiv_gib", True)), "pdf": bool(k.get("pdf", False)), "tarih": str(k.get("tarih") or "")[:10],
+            "goc": goc}
 
 
 def secim_baslangici(kayit):
     """Sorgu anahtarı -> açılışta işaretli mi. Kayıt varsa o; kayıtta bilinmeyen (sonradan eklenen) sorgu ve kayıt yokken varsayılan:
-    hepsi işaretli. ('evrak' — GİB Gelen Evraklar — çalışmadığı için programdan kaldırıldı; kullanıcı kararı 27.11.2026.)"""
-    return {a: ((a in kayit["secili"]) if kayit and a in kayit["bilinen"] else True) for a, _ in SORGULAR}
+    KDV_DISI dışındakiler işaretli. ('evrak' — GİB Gelen Evraklar — çalışmadığı için programdan kaldırıldı; kullanıcı kararı 27.11.2026.)"""
+    return {a: ((a in kayit["secili"]) if kayit and a in kayit["bilinen"] else a not in KDV_DISI) for a, _ in SORGULAR}
 
 
 def adres_sor(ust, mevcut=None):
@@ -1492,9 +1503,12 @@ class Uygulama:
         self.komut_sira = None                      # komutun işçideki görev sırası ('gorev_bitti' olayı bununla eşleşir)
         self.son_hata = ""
         self.durum_dosya_zamani = 0.0
-        try:                                        # program kapalıyken kalmış eski istek çalıştırılmaz
-            KOMUT_KLASORU.mkdir(parents=True, exist_ok=True)
-            if KOMUT_ISTEK.is_file():
+        self.son_gunluk = time.time()               # takılma bekçisi: günlüğe son yazılan an
+        self.bekci_son_bakis = time.time()
+        self.bekci_tetiklendi = False
+        try:                                        # program kapalıyken kalmış eski istek çalıştırılmaz (yeniden başlatma sırasında
+            KOMUT_KLASORU.mkdir(parents=True, exist_ok=True)       # bırakılmış taze — 10 dk'dan yeni — istek korunur)
+            if KOMUT_ISTEK.is_file() and time.time() - KOMUT_ISTEK.stat().st_mtime > 600:
                 KOMUT_ISTEK.unlink()
         except OSError:
             pass
@@ -1520,6 +1534,14 @@ class Uygulama:
         self.beyan_sira = None                      # o görevin işçideki sırası ('gorev_bitti' olayı bununla eşleşir)
         self.ayarlar = ayar.ayarlari_oku()
         self.kayitli_secim = secim_kaydi_oku(self.ayarlar)      # kullanıcının kaydettiği "İndirilecekler" seçimi (yoksa None)
+        self.secim_gocu = bool(self.kayitli_secim and self.kayitli_secim.get("goc"))
+        if self.secim_gocu:                         # eski kayıt: KDV dışı sorgular çıkarıldı, yeni sürümle yazılır (günlüğe sonra yazılır)
+            ks = self.kayitli_secim
+            try:
+                self.ayarlar = ayar.ayar_yaz(**{SECIM_ANAHTARI: {"secili": ks["secili"], "bilinen": ks["bilinen"], "earsiv_gib": ks["earsiv_gib"],
+                                                                 "pdf": ks["pdf"], "tarih": ks["tarih"], "surum": SECIM_SURUMU}})
+            except OSError:
+                pass
         # kayıt kökü: firma klasörlerinin ana klasörü (bilgisayara göre değişir; bkz. ayar.py). Tanımlı ama erişilemiyorsa ayar korunur.
         self.kok_yolu, self.kok_durumu = ayar.kayit_koku(self.ayarlar)
         if self.kok_yolu is not None:
@@ -1559,6 +1581,9 @@ class Uygulama:
         kok.after(1000, self._saniye)
         kok.after(500, self._luca_komut_bak)
         self._yaz("Program açıldı. Tarayıcı arka planda çalışır; giriş gerekirse giriş penceresi açılır.")
+        if self.secim_gocu:
+            self._yaz("Kayıtlı indirilecekler seçimi güncellendi: KDV işinde gerekmeyen sorgular (bordro, SGK 6661, Ödeme/Alındı, "
+                      "GİB tahsilat) işaretten çıkarıldı. MUHSGK için hazır seçimlerden 'MUHSGK'yı kullanın.")
         self.ara.focus_set()
         if self.eslesme_hatasi:
             self._yaz("UYARI: " + self.eslesme_hatasi)
@@ -2249,7 +2274,7 @@ class Uygulama:
             messagebox.showinfo("Seçimi kaydet", "Hiç sorgu seçili değil; önce indirilecekleri işaretleyin.", parent=self.kok)
             return
         kayit = {"secili": secili, "bilinen": [a for a, _ in SORGULAR], "earsiv_gib": bool(self.earsiv_gib.get()),
-                 "pdf": bool(self.pdf.get()), "tarih": datetime.now().strftime("%d.%m.%Y")}
+                 "pdf": bool(self.pdf.get()), "tarih": datetime.now().strftime("%d.%m.%Y"), "surum": SECIM_SURUMU}
         try:
             self.ayarlar = ayar.ayar_yaz(**{SECIM_ANAHTARI: kayit})
         except OSError as e:
@@ -2518,6 +2543,7 @@ class Uygulama:
             self._saniye_isle()
             self.luca_havuz.tik()
             self._komut_bak()
+            self._bekci_bak()
             self._durum_dosyasi_yaz()
         except Exception as e:                      # zamanlayıcı hiçbir hatada durmasın
             try:
@@ -2526,6 +2552,45 @@ class Uygulama:
                 pass
         finally:
             self.kok.after(1000, self._saniye)
+
+    def _bekci_bak(self):
+        """Takılma bekçisi (11.12.2026; Cleonorm'da Playwright çağrısı 21 dk günlüksüz takıldı, başka iş parçacığından kesilemiyor).
+        Dakikada bir: sorgu koşusu sürüyor, Luca işi / Luca'ya yazma / GİB aktarma / giriş penceresi / soru penceresi YOKKEN günlüğe
+        'bekci_dk' (ayar; varsayılan 25, 0 = kapalı) dakikadır yazılmadıysa komutu 'takıldı' diye kapatır ve programı yardımcı süreçle
+        (komut.py bekci-yeniden) zorla kapatıp yeniden açtırır. Takılan komut otomatik yeniden çalıştırılmaz."""
+        simdi = time.time()
+        if self.bekci_tetiklendi or simdi - self.bekci_son_bakis < 60:
+            return
+        self.bekci_son_bakis = simdi
+        try:
+            dk = float(self.ayarlar.get("bekci_dk", 25))
+        except (TypeError, ValueError):
+            dk = 25.0
+        if dk <= 0 or not (self.kosu or self.calisiyor):
+            return
+        if (self.luca_komutlar or self.luca_ana_bekleyen or self.luca_havuz.mesgul_mu() or self.luca_havuz.yazma_suruyor()
+                or self.aktar_ayar or self.aktar_bekleyen or self.giris_p is not None or self.luca_p is not None or self.luca_elle
+                or self.kok.grab_current() is not None):
+            return
+        sessiz = simdi - self.son_gunluk
+        if sessiz < dk * 60:
+            return
+        self.bekci_tetiklendi = True
+        self._yaz(f"HATA: TAKILMA — {int(sessiz // 60)} dakikadır günlüğe yazılmadı; program kapatılıp yeniden açılıyor "
+                  "(takılan komut yeniden çalıştırılmaz, yeniden isteyin).")
+        if self.komut and self.komut.get("durum") == "calisiyor":
+            self._komut_bitir("hata", neden="takıldı, program yeniden başlatıldı — yeniden isteyin")
+        self._durum_dosyasi_yaz(zorla=True)
+        try:
+            import subprocess
+            komut = Path(__file__).with_name("komut.py")
+            py = Path(sys.executable).with_name("python.exe")          # pythonw'da stdout yok; konsollu yorumlayıcı
+            py = str(py) if py.is_file() else sys.executable
+            # ara 'cmd /c start' ile: yardımcı programın alt süreci olmasın (taskkill /T onu da öldürmesin)
+            subprocess.Popen(["cmd", "/c", "start", "", "/min", py, "-X", "utf8", str(komut), "bekci-yeniden",
+                              "--pid", str(os.getpid())], cwd=str(komut.parent), creationflags=0x00000008 | 0x00000200)
+        except OSError as e:
+            self._yaz(f"HATA: bekçi yardımcısı başlatılamadı: {e}. Programı elle kapatıp açın.")
 
     def _saniye_isle(self):
         if hasattr(self, "pano_g"):
@@ -2870,6 +2935,7 @@ class Uygulama:
         etiket = "hata" if "HATA" in metin else ("uyari" if ("UYARI" in metin or "ACİL" in metin) else ("baslik" if metin.startswith("=====") else None))
         if etiket == "hata":
             self.son_hata = metin[:300]
+        self.son_gunluk = time.time()
         self.gunluk.config(state="normal")
         self.gunluk.insert("end", zaman + "  ", "zaman")
         self.gunluk.insert("end", metin + "\n", etiket or ())
@@ -3624,8 +3690,12 @@ class Uygulama:
             return "bilinmeyen Luca işlemi"
         if istek.get("yazma") is True and not ayar.ayarlari_oku().get("luca_yazma"):
             return "Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')"
+        if istek.get("robot") not in (None, "sgk"):
+            return "robot yalnız 'sgk' olabilir (Luca'nın GİB robotu kullanılmaz; kullanıcı kararı 11.12.2026)"
+        if istek.get("robot") and istek.get("yazma") is not True:
+            return "robot (LucaProxy) yalnız yazma kipinde"
         is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
-                                         "diyalog", "aciklama")}
+                                         "diyalog", "aciklama", "robot")}
         is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
         etiket, donem = "Luca'da açık firma", ""
         if islem != "durum":

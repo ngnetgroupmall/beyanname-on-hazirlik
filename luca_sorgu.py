@@ -123,6 +123,60 @@ def mizan_tablosu(satirlar):
     return ["Hesap kodu", "Hesap adı", "Borç", "Alacak", "Borç bakiyesi", "Alacak bakiyesi"], tablo
 
 
+MIZAN_KOLONLARI = ["Hesap kodu", "Hesap adı", "Borç", "Alacak", "Borç bakiyesi", "Alacak bakiyesi"]
+
+
+def mizan_kebirden(satirlar, bas, bit):
+    """Kebir 'Excel Liste' satırlarından bas..bit (date, dahil) tarih aralığı mizanı; mizan_tablosu ile aynı kolonlar.
+    Sütunlar: 0 kebir, 1 kebir adı, 2 tarih, 7 hesap kodu, 8 hesap adı, 10 borç, 11 alacak. Her hesap kodunun noktalı önekleri
+    (120.01.001 -> 120.01, 120) ve 1-2 haneli sınıf/grup (1, 12) de toplanır. 11.12.2026: 173 kebir + Luca mizanı çiftinde
+    (ay ve 01.01-ay sonu) tüm hesaplar kuruşu kuruşuna tuttu; mizan indirmesi (en uzun süren Luca raporu) böylece kalkar."""
+    top, adlar = {}, {}
+    for r in satirlar[1:]:
+        if len(r) < 12 or r[0] in (None, "", " "):
+            continue
+        t = _tarih(r[2])
+        if t is None or not (bas <= t <= bit):
+            continue
+        kod = str(r[7] or "").strip()
+        if not kod or not kod[0].isdigit():
+            continue
+        b, a = _sayi(r[10]), _sayi(r[11])
+        adlar.setdefault(kod, str(r[8] or "").strip())
+        adlar.setdefault(str(r[0]).strip(), str(r[1] or "").strip())
+        parca = kod.split(".")
+        kodlar = {".".join(parca[:i]) for i in range(1, len(parca) + 1)}
+        if len(parca[0]) >= 3:
+            kodlar |= {parca[0][:1], parca[0][:2]}
+        for k in kodlar:
+            e = top.setdefault(k, [0.0, 0.0])
+            e[0] += b
+            e[1] += a
+    tablo = []
+    for k in sorted(top, key=lambda k: (k.split(".")[0].ljust(3), k)):
+        b, a = round(top[k][0], 2), round(top[k][1], 2)
+        fark = round(b - a, 2)
+        tablo.append([k, adlar.get(k, ""), b, a, fark if fark > 0 else 0.0, -fark if fark < 0 else 0.0])
+    return list(MIZAN_KOLONLARI), tablo
+
+
+def mizan_xlsx(tablo, bas, bit, not_metni):
+    """Kebirden hesaplanan mizanın Excel'i (Luca mizan dosyasının başlık düzeninde: mizan_tablosu geri okuyabilir)."""
+    import io
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Mizan"
+    ws.append([f"MİZAN {bas:%d.%m.%Y} - {bit:%d.%m.%Y}"])
+    ws.append([not_metni])
+    ws.append(["HESAP KODU", "HESAP ADI", None, "BORÇ", "ALACAK", "BORÇ BAKİYESİ", "ALACAK BAKİYESİ"])
+    for r in tablo:
+        ws.append([r[0], r[1], None, r[2], r[3], r[4], r[5]])
+    tampon = io.BytesIO()
+    wb.save(tampon)
+    return tampon.getvalue()
+
+
 def hesap_plani_tablosu(satirlar):
     """Hesap Planı Listesi dosyasının satırları: (kolonlar, tablo). Kolonlar dosyanın kendi başlıklarıdır (ilk ikisi HESAP KODU,
     HESAP ADI; sonra döviz kodu, hesap tipi ve — istenmişse — tutar sütunları). Hesap kodu metin olarak korunur; toplam satırı alınmaz."""
@@ -165,9 +219,10 @@ def ae_tablosu(liste):
 
 
 # ================================================================ çalıştırma
-def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False):
+def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, onbellek=None):
     """Luca'da firma/dönem açılır, sorgu çalışır. Döner: (sonuç, dosya | None).
     dosya: {"tur": 'kebir'|'mizan'|'hesap_plani'|'bordro'|'utts', "bayt", "bas": date, "bit": date}  (kaydı çağıran yapar)
+    onbellek: aynı koşunun sözlüğü; kebir satırları burada tutulur, mizanlar aynı firma/dönemin kebirinden hesaplanır.
     luca.LucaHatasi çağırana çıkar (oturum düşmesi vb. orada ele alınır)."""
     ad = AD[anahtar]
     donem_id = luca.firma_sec(pg, sirket_id, yil, ay, gunluk, iptal)
@@ -179,7 +234,10 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False):
         uyari = luca.kebir_xlsx_kontrol(bayt)
         if uyari:
             raise luca.LucaHatasi("Kebir dosyası beklenen yapıda değil: " + "; ".join(uyari))
-        kolonlar, tablo, kdv, toplam, donem_say = kebir_ozeti(luca.xlsx_satirlari(bayt), ay, yil)
+        satirlar = luca.xlsx_satirlari(bayt)
+        kolonlar, tablo, kdv, toplam, donem_say = kebir_ozeti(satirlar, ay, yil)
+        if onbellek is not None:
+            onbellek["kebir"] = (str(sirket_id), str(donem_id), satirlar)
         bas, bit = _donem_tarihi(donem, "donem_bas") or date(yil, 1, 1), _donem_tarihi(donem, "donem_bit") or date(yil, 12, 31)
         kapsam = f"Mali dönem {bas:%d.%m.%Y} - {bit:%d.%m.%Y} (tablo: {ay_adi} hareketleri)"
         parca = []
@@ -201,12 +259,20 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False):
         if db is not None and db > bas:
             bas = db
         ay_bit = de if (de is not None and de < ay_bit) else ay_bit
-        bayt, donem = luca.mizan_indir(ctx, pg, sirket_id, donem_id, bas, ay_bit, gunluk, iptal)
-        kolonlar, tablo = mizan_tablosu(luca.xlsx_satirlari(bayt))
+        keb = (onbellek or {}).get("kebir")
+        kaynak = ""
+        if keb and keb[0] == str(sirket_id) and keb[1] == str(donem_id):     # aynı koşunun kebiri: indirmeden hesapla
+            kolonlar, tablo = mizan_kebirden(keb[2], bas, ay_bit)
+            kaynak = "Kebirden hesaplandı (Luca'dan indirilmedi). "
+            bayt = mizan_xlsx(tablo, bas, ay_bit, "Luca'dan indirilmedi: aynı koşuda indirilen Luca Defteri Kebir'den hesaplandı "
+                                                  "(Kebirler klasöründeki aynı günlü dosya).")
+        else:
+            bayt, donem = luca.mizan_indir(ctx, pg, sirket_id, donem_id, bas, ay_bit, gunluk, iptal)
+            kolonlar, tablo = mizan_tablosu(luca.xlsx_satirlari(bayt))
         kapsam = f"{bas:%d.%m.%Y} - {ay_bit:%d.%m.%Y}"
         dosya = {"tur": "mizan", "bayt": bayt, "bas": bas, "bit": ay_bit}
         if not tablo:
-            return emukellef._sonuc(ad, kapsam, "kayit_yok", "Bu tarih aralığında Luca'da hareket yok.", kolonlar), dosya
+            return emukellef._sonuc(ad, kapsam, "kayit_yok", kaynak + "Bu tarih aralığında Luca'da hareket yok.", kolonlar), dosya
         satir = {r[0]: r for r in tablo}
         parca = []
         for k in KDV_KEBIRLERI:
@@ -215,7 +281,7 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False):
                 parca.append(f"{k} borç {_tl(r[2] or 0)} / alacak {_tl(r[3] or 0)} (bakiye {'B ' + _tl(r[4]) if r[4] else 'A ' + _tl(r[5] or 0)})")
             else:
                 parca.append(f"{k} yok")
-        return emukellef._sonuc(ad, kapsam, "veri", f"{len(tablo)} hesap. " + "; ".join(parca) + ".", kolonlar, tablo), dosya
+        return emukellef._sonuc(ad, kapsam, "veri", kaynak + f"{len(tablo)} hesap. " + "; ".join(parca) + ".", kolonlar, tablo), dosya
 
     if anahtar == "luca_hesap_plani":
         bayt, donem = luca.hesap_plani_indir(ctx, pg, sirket_id, donem_id, gunluk, iptal)

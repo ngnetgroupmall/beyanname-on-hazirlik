@@ -397,6 +397,7 @@ class Isci:
         self.liste_alindi = False
         self.acilis_hatasi = None                   # Chrome açılamadıysa son hata (aynı hata günlüğe bir kez yazılır)
         self.son = None                             # son çalıştırmanın durumu ("yalnız hatalıları tekrar dene" için)
+        self._luca_onbellek = {}                    # çalışan koşunun Luca kebiri (_calistir_kaydet her koşuda d'ninkine bağlar)
         self.sira = 0                               # gönderilen görev sayacı (arayüz iş parçacığında artar)
         self.iptal_sira = 0                         # bu sıraya kadar gönderilen görevler iptal edildi
         self.thread = threading.Thread(target=self._calis, name=ad, daemon=True)
@@ -1545,7 +1546,8 @@ class Isci:
         if pg is None or pg.frame(name="frm4") is None:
             raise LucaOturumYok("Luca penceresi açık değil")
         try:
-            s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi)
+            s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi,
+                                           onbellek=self._luca_onbellek)
         except luca.Iptal:
             raise
         except luca.LucaHatasi as e:
@@ -1905,14 +1907,14 @@ class Isci:
             pg = luca.luca_sayfasi(self.ctx) if luca_var else None
             if pg is None or pg.frame(name="frm4") is None:
                 raise RuntimeError("Luca'ya giriş yapılmamış. 'Luca girişi' ile giriş yapıp düğmeye yeniden basın.")
-            veri, notlar = {}, []
-            for anahtar in ("luca_mizan_ay", "luca_mizan_yil", "luca_kebir"):
+            veri, notlar, onbellek = {}, [], {}
+            for anahtar in ("luca_kebir", "luca_mizan_ay", "luca_mizan_yil"):    # kebir önce: mizanlar ondan hesaplanır
                 if self._iptal_mi():
                     raise Iptal()
                 ad = luca_sorgu.AD[anahtar]
                 self._log(f"{ad} …")
                 try:
-                    s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi)
+                    s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi, onbellek=onbellek)
                 except luca.Iptal:
                     raise Iptal()
                 except luca.LucaHatasi as e:
@@ -2025,6 +2027,7 @@ class Isci:
         secim, secilen, sonuclar, deneme = d["secim"], d["secilen"], d["sonuclar"], d["deneme"]
         dokum_kayitlari, dosyalar = d["dokum_kayitlari"], d["dosyalar"]
         f, ay, yil = secim["firma"], secim["ay"], secim["yil"]
+        self._luca_onbellek = d.setdefault("luca_onbellek", {})     # bu koşunun kebiri: mizanlar ondan hesaplanır (luca_sorgu)
         durdu = None                                # yalnız kullanıcı iptali: kalan her şeyi durdurur
         engel = {**bos_engel(), **(d.get("engel") or {})}     # hizmet -> neden (giriş yok / oturum düştü)
         dusen = []                                  # çalışma sırasında düşen oturumlar (sonuç panelinde görünür)
@@ -2127,8 +2130,13 @@ class Isci:
             durdu = calistir(i)
 
         # Hata veren sorguları otomatik tekrar dene (en fazla 2 tur: 10 sn, 30 sn sonra)
+        kalici_i = [i for i in hedef if sonuclar[i] and sonuclar[i]["durum"] == "hata"
+                    and (sonuclar[i].get("kalici") or emukellef.kalici_hata(sonuclar[i].get("mesaj")))]
+        if kalici_i:                                # kalıcı hata (parametre/yetki/tanımsız): beklemek düzeltmez (11.12.2026)
+            self._log(f"{len(kalici_i)} sorgu kalıcı hata verdi, otomatik yeniden denenmeyecek: " + ", ".join(secilen[i][1] for i in kalici_i))
         for tur, bekle in enumerate((10, 30), start=2):
-            hatali_i = [i for i in hedef if sonuclar[i] and sonuclar[i]["durum"] == "hata" and not engel[hizmet(secilen[i][0])]]
+            hatali_i = [i for i in hedef if sonuclar[i] and sonuclar[i]["durum"] == "hata" and not engel[hizmet(secilen[i][0])]
+                        and i not in kalici_i]
             if not hatali_i or durdu:
                 break
             self._log(f"Hata veren {len(hatali_i)} sorgu {bekle} sn sonra tekrar denenecek ({tur}. deneme)…")

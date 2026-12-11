@@ -193,6 +193,15 @@ def gib_yetki_yok(m):
     return bool(GIB_YETKI_YOK.search(str(m or "")))
 
 
+KALICI_HATA = re.compile(r"geçersiz veya eksik parametre|yetkiniz\s+yok|sözleşme\s+bulunmamaktad|tanımlı değil", re.I)
+
+
+def kalici_hata(m):
+    """Yeniden denemekle düzelmeyecek hata mesajı mı (parametre hatası, yetki/sözleşme yok, firma tanımsız). Otomatik tekrar
+    (tarayici._calistir_kaydet) bunları atlar; elle 'hatalıları tekrar dene' yine dener (11.12.2026)."""
+    return bool(KALICI_HATA.search(str(m or "")))
+
+
 def _gecici_hata(m):
     """E-Mükellef'in GİB'e bağlanırken yaşadığı geçici hatalar (bir kez tekrar denenir)."""
     return bool(re.search(r"güvenlik kodu|giriş yapılamad|zaman aşımı|timeout|tekrar deneyin", str(m or ""), re.I))
