@@ -32,6 +32,10 @@ ISLEMLER = ("durum", "ekran", "js", "betik")
 # okuma kipinde geçen GET dışı istekler (adres yolu + sorgu dizesi içinde aranır)
 OKUMA_DESENI = re.compile(r"(validate|kontrol|check|liste|list|getir|get|rapor|report|jasper|\.jq|sorgu|ara(ma)?\b|combo|donem|takip|indir|view|goster|bul|search|load)",
                           re.I)
+# Luca Bağlantı Merkezi (LucaProxy, yerel yardımcı): robotla SGK işleri (e-Bildirge, E-SGK) bu uca gider ve SGK'da geri alınamaz.
+# Okuma kipinde yalnız bu salt okunur yollar geçer; gerisi (POST dahil) kesilir. Gövdesi (SGK şifreleri olabilir) günlüğe yazılmaz.
+YEREL_HOSTLAR = ("localhost", "127.0.0.1", "::1", "[::1]")
+YEREL_OKUMA_YOLLARI = ("/test.json",)
 YAZMA_DESENI = re.compile(r"(kaydet|save|sil|delete|guncelle|update|insert|ekle|onay|gonder|send|kes|iptal|aktar)", re.I)
 GIZLI_ALAN = re.compile(r'("?(?:[a-z_]*(?:sifre|parola|password|pass|kullanici_kodu|gib_kullanici)[a-z_]*)"?\s*[:=]\s*)("[^"]*"|[^&,}\s]*)', re.I)
 
@@ -153,6 +157,26 @@ def _ag_korumasi(b, ag_dosyasi):
     """Tarayıcı bağlamına istek koruması kurar; kaldırma işlevini döner."""
     def yonlendir(route):
         r = route.request
+        u = urlparse(r.url)
+        if (u.hostname or "") in YEREL_HOSTLAR:      # yerel yardımcı (LucaProxy): Luca dalından önce, ayrı kural
+            okuma = r.method in ("GET", "HEAD", "OPTIONS") and u.path in YEREL_OKUMA_YOLLARI
+            gecti = bool(b.yazma or okuma or r.method == "OPTIONS")
+            try:
+                govde_uzunluk = len(r.post_data_buffer or b"")
+            except Exception:
+                govde_uzunluk = -1
+            try:
+                with open(ag_dosyasi, "a", encoding="utf-8") as g:
+                    g.write(json.dumps({"zaman": time.strftime("%H:%M:%S"), "yontem": r.method, "adres": f"yerel:{u.port}{u.path}",
+                                        "govde_uzunluk": govde_uzunluk, "gecti": gecti}, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            if not gecti:
+                b.engellenen.append(f"{r.method} yerel:{u.port}{u.path} (LucaProxy; okuma kipi)")
+                return route.abort()
+            if b.yazma and r.method not in ("GET", "HEAD", "OPTIONS"):
+                b.yazma_istekleri += 1
+            return route.continue_()
         if r.method in ("GET", "HEAD", "OPTIONS") or not luca.HOST_DESENI.fullmatch(urlparse(r.url).hostname or ""):
             # Luca dışı (ör. statik dosya, Google) ve GET istekleri: GET'te yazma deseni varsa okuma kipinde kesilir
             if r.method == "GET" and not b.yazma and r.resource_type not in ("script", "stylesheet", "image", "font", "media") and YAZMA_DESENI.search(urlparse(r.url).query + urlparse(r.url).path) \
@@ -240,9 +264,12 @@ def calistir(ctx, istek, gunluk, iptal):
     if istek.get("kod"):
         (klasor / "kod.js").write_text(str(istek["kod"]), encoding="utf-8")
     b = Baglam(ctx, pg, istek, klasor, gunluk, iptal)
+    yerel_izin = luca.yerel_ag_izni(ctx, urlparse(pg.url).hostname)    # numaralı auygsNN kökeni gelirse (açılışta auygs. verildi)
     if b.yazma and not yazma_izni():
         raise IslemHatasi("Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')")
     ozet = {"islem": islem, "klasor": str(klasor), "yazma": b.yazma}
+    if yerel_izin.startswith("HATA"):
+        ozet["yerel_ag_izni"] = yerel_izin
     kaldir_d = _diyalog_dinle(b)
     kaldir_ag = lambda: None                        # noqa: E731
     sonuc = None
@@ -254,7 +281,7 @@ def calistir(ctx, istek, gunluk, iptal):
             b.firma = luca.secili_firma(pg)
         kaldir_ag = _ag_korumasi(b, klasor / "ag.jsonl")
         if islem == "durum":
-            sonuc = {"cerceveler": b.cerceve_listesi()}
+            sonuc = {"cerceveler": b.cerceve_listesi(), "yerel_ag_izni": yerel_izin}
             if istek.get("ekran"):
                 b.ekran("durum")
         elif islem == "ekran":

@@ -20,6 +20,31 @@ KEBIR_BASLIK_ILK = "KEB"          # ilk sütun "KEBİR HESAP"
 KEBIR_SUTUN_SAYISI = 14           # scripts/luca_kebir_ozet.py bu kadar sütun bekler
 
 
+YEREL_YARDIMCI_PORT = 15822      # Luca Bağlantı Merkezi (LucaProxy): robotla SGK işleri (e-Bildirge, E-SGK/e-Vizite) buraya istek atar
+
+
+def yerel_ag_izni(ctx, host="auygs.luca.com.tr"):
+    """Luca kökenine Chrome'un 'yerel ağ erişimi' iznini verir (09.12.2026). Chrome 142+ https sayfadan localhost'a isteği
+    izin istemine bağlıyor; programın ekran dışı penceresinde istemi onaylayan olmadığından LucaProxy isteği askıda kalıyordu.
+    İzin yalnız HOST_DESENI'ne uyan Luca kökenine verilir (joker yok); bağlam ömrünce geçerli, profile yazılmaz.
+    Döner: 'verildi' | 'zaten' | 'luca dışı' | 'HATA ...'. Tarayıcı açılışını asla bozmaz."""
+    host = (host or "").lower()
+    if not HOST_DESENI.fullmatch(host):
+        return "luca dışı"
+    try:
+        verilen = ctx.__dict__.setdefault("_yerel_ag_kokenleri", set())
+    except Exception:
+        verilen = set()
+    if host in verilen:
+        return "zaten"
+    try:
+        ctx.grant_permissions(["local-network-access"], origin=f"https://{host}")
+        verilen.add(host)
+        return "verildi"
+    except Exception as e:
+        return f"HATA {str(e).splitlines()[0][:160]}"
+
+
 class LucaHatasi(Exception):
     pass
 

@@ -501,6 +501,9 @@ class Isci:
                 self.ctx = None
         ctx.on("close", kapandi)
         self.ctx, self.gorunur, self.ekran_disi = ctx, gorunur, bool(ekran_disi and not gorunur)
+        izin = luca.yerel_ag_izni(ctx)              # LucaProxy (localhost:15822) robot işleri için; yalnız Luca kökenine
+        if izin.startswith("HATA"):
+            self._olay("ayrinti", f"Luca yerel ağ izni verilemedi (SGK robot işleri çalışmayabilir): {izin}")
         if self.ekran_disi:                         # Luca'nın window.open ile açtığı pencereler de ekran dışına taşınır
             self._tasinan = set()
             try:

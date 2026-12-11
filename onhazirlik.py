@@ -2615,7 +2615,10 @@ class Uygulama:
             return reddet(f"firma bulunamadı ya da birden fazla eşleşti: {str(f)[:60]}")
         firma = adaylar[0]
         if not firma.get("klasor"):
-            return reddet("firma klasörü tanımlı değil (kullanıcı programda firmayı seçip bir kez Başlat'a basarak tanımlar)")
+            firma = self._klasor_otomatik(firma)
+            if firma is None:
+                return reddet("firma klasörü tanımlı değil ve Firmalar altında unvana uyan klasör bulunamadı (kullanıcı programda "
+                              "firmayı seçip bir kez Başlat'a basarak tanımlar)")
         ay, yil = istek.get("ay"), istek.get("yil")
         if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
             return reddet("dönem geçersiz")
@@ -3308,7 +3311,7 @@ class Uygulama:
                 continue
             ad = t.get("ad") or kisa_ad_oner(t["unvan"])
             if not t.get("klasor"):
-                t = self._klasor_tanimla(t) if sor else None
+                t = self._klasor_tanimla(t) if sor else self._klasor_otomatik(t)
                 if t is None:
                     atlanan.append((ad, "klasör tanımlı değil"))
                     continue
@@ -3349,7 +3352,7 @@ class Uygulama:
                 continue
             ad = t.get("ad") or kisa_ad_oner(t["unvan"])
             if not t.get("klasor"):
-                t = self._klasor_tanimla(t) if sor else None
+                t = self._klasor_tanimla(t) if sor else self._klasor_otomatik(t)
                 if t is None:
                     atlanan.append((ad, "klasör tanımlı değil"))
                     continue
@@ -3558,6 +3561,43 @@ class Uygulama:
                       + (" + aktarılanları indir" if indir else ""))
             self._aktar_gonder({"tarih_bas": f"{bas:%d.%m.%Y}", "tarih_bit": f"{bit:%d.%m.%Y}", "sgk": istek.get("sgk", True) is not False,
                                 "yalniz_listele": not yukle}, indir=indir, komut=True)
+        elif tur == "luca_iptal":                   # Claude: bekleyen/çalışan Luca işlerini iptal (hedef yoksa hepsi)
+            hedef = istek.get("hedef") or None
+            silinen = []
+            for k_, i_ in list(self.luca_havuz.bekleyen):
+                if hedef in (None, k_):
+                    self.luca_havuz.bekleyen.remove((k_, i_))
+                    self.luca_komutlar.pop(k_, None)
+                    silinen.append(k_)
+            for x_ in list(self.luca_ana_bekleyen):
+                k_ = str(x_.get("id") or "")
+                if hedef in (None, k_):
+                    self.luca_ana_bekleyen.remove(x_)
+                    self.luca_komutlar.pop(k_, None)
+                    silinen.append(k_)
+            durdurulan = [k_ for k_ in self.luca_havuz.calisan if hedef in (None, k_)]
+            self.luca_havuz.iptal(hedef)
+            neden = f"bekleyen silindi: {', '.join(silinen) or '-'}; durdurma istendi: {', '.join(durdurulan) or '-'}"
+            self.komut = {"id": kid, "durum": "bitti", "tur": "luca_iptal", "firma": "—", "donem": "—", "baslangic": simdi,
+                          "bitis_saati": simdi, "neden": neden}
+            self._komut_gecmise_yaz()
+            self._yaz(f"Komut alındı (komut.py): Luca işleri iptal — {neden}")
+            self._durum_dosyasi_yaz(zorla=True)
+        elif tur == "yeniden":                      # Claude: programı kapatıp açtırma (komut.py yeniden açar; girişler otomatik)
+            mesgul = []
+            if self._toplu_mesgul():
+                mesgul.append("bir sorgu/indirme sürüyor")
+            if self.luca_komutlar or self.luca_ana_bekleyen:
+                mesgul.append(f"{len(self.luca_komutlar) + len(self.luca_ana_bekleyen)} Luca işi çalışıyor/bekliyor")
+            if self.luca_havuz.yazma_suruyor():
+                mesgul.append("Luca'ya yazma sürüyor")
+            if mesgul:
+                return reddet("program meşgul, yeniden başlatılmadı: " + "; ".join(mesgul))
+            self.komut = {"id": kid, "durum": "bitti", "tur": "yeniden", "firma": "—", "donem": "—", "baslangic": simdi, "bitis_saati": simdi}
+            self._komut_gecmise_yaz()
+            self._yaz("Komut alındı (komut.py): program yeniden başlatılıyor (kapanıyor; komut.py yeniden açacak).")
+            self._durum_dosyasi_yaz(zorla=True)
+            self.kok.after(1500, self._kapat)
         elif tur == "luca":                         # Claude'un Luca işi (luca_islem.py): programın (ana) Luca oturumunda
             if self.luca is not True:
                 return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile giriş yapmalı")
@@ -3747,6 +3787,31 @@ class Uygulama:
         self._suz()
         self._firma_goster()
         return self._secili()
+
+    def _klasor_otomatik(self, t):
+        """Komut (pencere açılamaz): klasörü tanımsız firmayı Firmalar altındaki MEVCUT klasörle unvandan eşler ve kaydeder.
+        Yeni klasör açmaz; uyan klasör yoksa ya da kayıt klasörüne erişilemiyorsa None."""
+        if t.get("klasor"):
+            return t
+        if not self._kok_var():
+            return None
+        klasorler = mevcut_klasorler()
+        k = t.get("klasor_oneri") if t.get("klasor_oneri") in klasorler else klasor_oner(t["unvan"], klasorler)
+        if not k:
+            return None
+        ad = t.get("ad") or kisa_ad_oner(t["unvan"])
+        try:
+            self._eslesme_kaydet(t, ad, k)
+        except (RuntimeError, OSError) as e:
+            self._yaz(f"HATA: firma klasörü eşlemesi kaydedilemedi: {e}")
+            return None
+        self._yaz(f"Firma klasörü otomatik tanımlandı (komut): {t['unvan']} -> {k} (kısa ad: {ad})")
+        secili = self.secili_id
+        self._listeyi_kur()
+        self.secili_id = secili
+        self._suz()
+        yeni = self._firma_kaydi(t["id"])
+        return yeni if yeni and yeni.get("klasor") else None
 
     def _verilen_indir(self):
         """Seçili firma + dönemin VERİLMİŞ beyannamelerini (KDV1, KDV2, MUHSGK; beyanname + tahakkuk) indirir. Başka sorgu çalışmaz."""

@@ -6,6 +6,8 @@ Bu araç giriş yapmaz, şifre görmez: giriş gerekiyorsa bunu bildirir, giriş
 Kullanım (python -X utf8 komut.py ...):
   durum                                  program açık mı, girişler, çalışan/son komut
   ac                                     program kapalıysa açar (giriş gerekirse kullanıcı yapar)
+  luca-iptal [--id <iş no>]              programdaki Luca işlerini iptal eder (id yoksa bekleyen + çalışan tümü)
+  yeniden [--bekle 3600]                 programı kapatıp açar (yeni kodun yüklenmesi için); meşgulse boşalmasını bekler
   sorgular                               sorgu anahtarları ve adları
   firmalar [arama]                       klasörü tanımlı firmalar (aramayla: tüm mükellef listesinde ünvan/VKN)
   calistir --firma <kısa ad|klasör|no> --ay 10 --yil 2026 --sorgu <anahtar> [<anahtar> ...] [--gib-yok] [--pdf] [--bekle 3600]
@@ -115,9 +117,15 @@ def firma_bul(deger):
     """firmalar.json'da kısa ad / klasör / E-Mükellef no ile tek firma; yoksa hata metni."""
     f = norm(deger)
     uygun = [x for x in firma_kayitlari() if f in (norm(x.get("ad")), norm(x.get("klasor")), str(x.get("emukellef_id")))]
+    if not uygun:                                   # klasörü tanımsız firma: E-Mükellef no ya da VKN ile (program klasörü kendisi eşler)
+        d = str(deger or "").strip()
+        liste = (json_oku(VERI / "mukellefler.json", {}) or {}).get("liste", [])
+        m = [x for x in liste if d and d in (str(x.get("id")), str(x.get("vkn") or ""))]
+        if len(m) == 1:
+            return {"emukellef_id": int(m[0]["id"]), "ad": m[0].get("unvan"), "klasor": None}, None
     if len(uygun) != 1:
         return None, (f"Firma bulunamadı: {deger!r}. Klasörü tanımlı firmalar: " + ", ".join(sorted(str(x.get("ad")) for x in firma_kayitlari()))
-                      + ". (Listede yoksa kullanıcı programda firmayı seçip bir kez Başlat'a basarak klasörünü tanımlar.)")
+                      + ". (Listede yoksa E-Mükellef no ya da VKN verin: program Firmalar altındaki uyan klasörü kendisi eşler; 'komut.py firmalar <arama>' ile no bulunur.)")
     return uygun[0], None
 
 
@@ -159,6 +167,54 @@ def k_ac(a):
     if d and d["canli"] and d.get("emukellef") is False:
         yaz("E-Mükellef girişi gerekli: programda giriş penceresi açıldı; girişi KULLANICI yapar (şifre + güvenlik kodu).")
     return 0 if d and d["canli"] else 2
+
+
+def k_yeniden(a):
+    """Programı kapatıp yeniden açar (yeni kodun yüklenmesi için). Program meşgulse (sorgu, Luca işi) --bekle süresince boşalmasını
+    bekler; boşalmazsa dokunmadan çıkar. Girişler açılışta otomatik yapılır (kayıtlı bilgi + Authenticator)."""
+    d = durum_oku()
+    if not d or not d["canli"]:
+        return k_ac(a)
+
+    def mesgul(d):
+        k = d.get("komut") or {}
+        n = len(d.get("luca_komutlar") or {})
+        return ([f"{n} Luca işi"] if n else []) + (["komut çalışıyor"] if k.get("durum") == "calisiyor" or d.get("calisiyor") else [])             + (["bekleyen istek"] if ISTEK.is_file() else [])
+    son = time.time() + max(0, a.bekle)
+    while True:
+        m = mesgul(d)
+        if not m:
+            break
+        if time.time() >= son:
+            yaz("Program meşgul (" + ", ".join(m) + "); yeniden başlatılmadı. --bekle ile boşalmasını bekleyebilirsiniz.")
+            return 2
+        time.sleep(10)
+        d = durum_oku()
+        if not d or not d["canli"]:
+            return k_ac(a)
+    eski_pid = d.get("pid")
+    if _istek_birak({"tur": "yeniden"}, "programı yeniden başlat", 30) not in (0, 2):
+        d = durum_oku()                            # eski sürüm 'yeniden'i tanımaz: boştaysa pencereyi normal kapat (WM_CLOSE -> _kapat)
+        if not d or not d["canli"] or d.get("pid") != eski_pid or mesgul(d):
+            return 2
+        yaz("Program 'yeniden' komutunu tanımadı (eski sürüm); pencere kapatılıyor.")
+        subprocess.run(["taskkill", "/PID", str(eski_pid)], capture_output=True)
+    son = time.time() + 60
+    while time.time() < son:                       # eski kopya kapanıp kilidi bırakana kadar
+        d = durum_oku()
+        if not d or not d["canli"] or d.get("pid") != eski_pid:
+            break
+        time.sleep(1.5)
+    else:
+        yaz("Program kapanmadı (açık bir soru penceresi olabilir); yeniden başlatılamadı.")
+        return 2
+    time.sleep(3)
+    return k_ac(a)
+
+
+def k_luca_iptal(a):
+    """Programdaki Luca işlerini iptal eder: --id verilirse yalnız o iş, yoksa bekleyen + çalışan tümü (çalışan iş açık adımı bitince durur)."""
+    return _istek_birak({"tur": "luca_iptal", "hedef": a.id}, "Luca işlerini iptal et" + (f" ({a.id})" if a.id else " (tümü)"), 60)
 
 
 def k_sorgular(a):
@@ -493,6 +549,12 @@ def main(argv=None):
     alt = p.add_subparsers(dest="komut", required=True)
     alt.add_parser("durum").set_defaults(f=k_durum)
     alt.add_parser("ac").set_defaults(f=k_ac)
+    x = alt.add_parser("luca-iptal", help="programdaki Luca işlerini iptal eder (--id yoksa tümü)")
+    x.add_argument("--id")
+    x.set_defaults(f=k_luca_iptal)
+    x = alt.add_parser("yeniden", help="programı kapatıp açar (yeni kod); meşgulse --bekle saniye boşalmasını bekler")
+    x.add_argument("--bekle", type=int, default=0)
+    x.set_defaults(f=k_yeniden)
     alt.add_parser("sorgular").set_defaults(f=k_sorgular)
     x = alt.add_parser("firmalar")
     x.add_argument("arama", nargs="*")
