@@ -3938,7 +3938,7 @@ class Uygulama:
         self._dugme_guncelle()                      # Başlat -> Durdur (indirme durdurulabilir)
 
     def _firma_bilgi_guncelle(self):
-        """Pano: seçili firmanın bilgilerini E-Mükellef'te GİB'den sorgulatıp firma klasörüne (Genel\\Firma Bilgileri.md) yazar."""
+        """Pano: seçili firmanın bilgilerini E-Mükellef'te GİB'den sorgulatıp firma klasörüne (Kimlik\\Firma Bilgileri.md) yazar."""
         if not self._kok_gerekli():
             return
         t = self._secili()

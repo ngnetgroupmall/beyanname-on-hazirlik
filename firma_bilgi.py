@@ -1,7 +1,8 @@
 """Firma bilgileri (kullanıcı isteği 27.11.2026): E-Mükellef'in 'GİB'den Sorgula' işlemi (vergi no, vergi dairesi, vergi türleri,
 e-defter, NACE, ortaklık/yöneticilik, sicil) çalıştırılır; güncellenen mükellef kartı okunup firma klasörüne yazılır:
-    <Firmalar>\\<firma>\\Genel\\Firma Bilgileri.md   (okunacak özet)
-    <Firmalar>\\<firma>\\Genel\\firma_bilgileri.json (program/pano için)
+    <Firmalar>\\<firma>\\Kimlik\\Firma Bilgileri.md   (okunacak özet)
+    <Firmalar>\\<firma>\\Kimlik\\firma_bilgileri.json (program/pano için)
+(Firmalar klasör standardı 12.12.2026: eskiden Genel\\ altındaydı; Kimlik\\'te yoksa eski yerden okunur, yazma hep Kimlik\\'e.)
 Mükellef kartındaki ŞİFRELER (İVD, e-Devlet, KEP vb. — 'Kurum Bilgileri' sekmesi) hiçbir zaman okunmaz ve yazılmaz.
 Yöneticilerin T.C. kimlik numaraları da dosyaya yazılmaz."""
 import json
@@ -15,7 +16,8 @@ from html.parser import HTMLParser
 import cikti
 import emukellef
 
-KONU = "Genel"
+KONU = "Kimlik"
+ESKI_KONU = "Genel"                                  # 12.12.2026 öncesi yer: yalnız okunur (geriye uyum)
 MD_ADI = "Firma Bilgileri.md"
 JSON_ADI = "firma_bilgileri.json"
 YENILEME_GUN = 30                                   # normal sorguda bu kadar günden eski bilgi kendiliğinden yenilenir
@@ -33,10 +35,28 @@ def klasor(firma_klasoru):
     return cikti.firma_klasoru(firma_klasoru) / KONU
 
 
+def okuma_klasoru(firma_klasoru):
+    """Bilgilerin okunacağı klasör: Kimlik\\'te JSON varsa orası, yoksa eski Genel\\'de varsa orası, hiçbiri yoksa Kimlik\\."""
+    kok = cikti.FIRMALAR / str(firma_klasoru)
+    for konu in (KONU, ESKI_KONU):
+        if (kok / konu / JSON_ADI).is_file():
+            return kok / konu
+    return kok / KONU
+
+
+def md_yolu(firma_klasoru):
+    """Okunacak özet dosyasının yolu: Kimlik\\'te varsa orası, yoksa eski Genel\\'de varsa orası, hiçbiri yoksa Kimlik\\."""
+    kok = cikti.FIRMALAR / str(firma_klasoru)
+    for konu in (KONU, ESKI_KONU):
+        if (kok / konu / MD_ADI).is_file():
+            return kok / konu / MD_ADI
+    return kok / KONU / MD_ADI
+
+
 def oku(firma_klasoru):
     """Kayıtlı bilgiler (yoksa None). Arayüz iş parçacığından da çağrılır: hata vermez."""
     try:
-        yol = cikti.FIRMALAR / str(firma_klasoru) / KONU / JSON_ADI
+        yol = okuma_klasoru(firma_klasoru) / JSON_ADI
         return json.loads(yol.read_text(encoding="utf-8"))
     except Exception:
         return None
@@ -363,7 +383,7 @@ def _atomik_yaz(yol, metin):
 
 
 def kaydet(firma_klasoru, b, firma_adi=""):
-    """Bilgileri firma klasörüne yazar -> (md yolu, değişenler). 'Genel' alt klasörü yoksa açılır (firma klasörü açılmaz)."""
+    """Bilgileri firma klasörüne yazar -> (md yolu, değişenler). 'Kimlik' alt klasörü yoksa açılır (firma klasörü açılmaz)."""
     k = klasor(firma_klasoru)
     k.mkdir(exist_ok=True)
     b["degisenler"] = _degisenler(oku(firma_klasoru), b)

@@ -849,7 +849,7 @@ class Pano(tk.Frame):
         self._firma_bilgisi(t)
 
     def _firma_bilgisi(self, t):
-        """Çekmecenin sonunda E-Mükellef/GİB firma bilgileri özeti (Genel\\Firma Bilgileri.md) ve güncelleme bağlantısı."""
+        """Çekmecenin sonunda E-Mükellef/GİB firma bilgileri özeti (Kimlik\\Firma Bilgileri.md) ve güncelleme bağlantısı."""
         R, Y, u = self.R, self.YAZI, self.uyg
         k = tk.Frame(self.cek_ic, bg=R["kart"])
         k.pack(fill="x", pady=(10, 0))
@@ -866,7 +866,7 @@ class Pano(tk.Frame):
                 l.bind("<Button-1>", lambda e: komut())
         bag("↻ GİB'den güncelle", u._firma_bilgi_guncelle)
         if b:
-            yol = firma_bilgi.klasor(t["klasor"]) / firma_bilgi.MD_ADI
+            yol = firma_bilgi.md_yolu(t["klasor"])
             bag("Dosyayı aç", lambda: u._ac(yol))
         if not t.get("klasor"):
             satirlar, alt = [], "Firma klasörü tanımlı değil."

@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.12.2",
+  "surum": "2026.12.13.1",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "769d8fbb6ee41b09ece465ddceeb2ea4b0de88ec31bf57676113c7eaebed3ec9",
@@ -9,7 +9,7 @@
     "dokum.py": "b8091e533a502c4d88edc9e573756b73d3291a4ee7d2aef6ca2d27bea0a59d80",
     "emk_masaustu.py": "e1844080ad3ceb46da49c8c34e6f8643c6b0b867f9509763bea1027940d084b0",
     "emukellef.py": "4b999316c1854a33da6b02a9ddd4a2f78db77c92b27fa1e50ac4eeff42c72478",
-    "firma_bilgi.py": "7ecb305a5c02579389cdd673fe09f4fc97a192f37cb9825c9d5bf365ae0138a8",
+    "firma_bilgi.py": "081b7add9cb78d8ba4b26e737ecbb4e5647534003b9c5cfd3c89dd10d285c2d4",
     "giris_kasasi.py": "dd5548bc6b2a7a4ced92f51935a90c00cbe9337cd1161f01a20afeae20bea992",
     "guncelle.py": "71b75433c720904cf041ca7a1a08ee4b72305696ae622aee2736ba4566fcb27c",
     "ikon_veri.py": "1a7ab3d0e104006eca6a14e8a400c3d8630492d4dd3c234338ea51a5901e09d8",
@@ -25,9 +25,9 @@
     "mihsap.py": "6b296da27eecef2710ad0ea8476e746723c30abe2d31c66a288e72e0634e7620",
     "mihsap_kasasi.py": "7e21527e4f93da58515fe2524f9410e876615c00a998a51e64b5b87c3cdfdfb7",
     "mihsap_masaustu.py": "4e8d43f4883329f48a6ddcde2a78703f9092779707b3d8b333f272cfbd5207fc",
-    "onhazirlik.py": "54a85417f46e9df03b351c3cb1fd7cb5d05a41ce002aea8ad23357cca01eb568",
+    "onhazirlik.py": "10fcbd8485dff7ed651fe2d8b0aba5f9f587771652988bfbae9c117998d4d519",
     "ozet.py": "e94a2ae6e81639203dca24b35e59ce0cdeb86df2703101ac5118e7d67bb77a26",
-    "pano.py": "97521092865cfc92d14d12bbd7552ca3ef914b327102310174f33d19a1ff8d97",
+    "pano.py": "c3609b2567dd07a5fac01c70e8b48614c62b927d6f0e636442a83a2b43946671",
     "takip.py": "80217c157211e356208b7eddab081347cb8ac3dcd042c47562d9f4ae0151a4a7",
     "tarayici.py": "a34d87bf3b306b0c0ef8410d3b33bae218e2dbbe8b5adbbfe7d4247a54d62f79",
     "totp_kasasi.py": "7074b874e16e873df6033c1cdc5e1ff1717ed8967f7bce63b904a2745dbf01ee"
