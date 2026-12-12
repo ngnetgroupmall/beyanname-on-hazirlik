@@ -1280,7 +1280,7 @@ class Isci:
                  "Matrah %18-20": m20, "KDV %18-20": k20, "Matrah %8-10": m10, "KDV %8-10": k10, "Matrah %1": m1, "KDV %1": k1}
         return [deger.get(k, "") for k in kolonlar] + [pdf_s, xml_s]
 
-    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad, toplam_sn=2700, bitis=None):
+    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad, toplam_sn=2700, bitis=None, son_gun=15):
         """Luca'da 'GİB'den Getir' (kullanıcı kararı 23.11.2026): beyan ayı + sonraki ayın 1'i–15'i (bugünü geçmez), ekranın kendi
         işleviyle; belgeler Luca'nın Akıllı Entegrasyon listesine eklenir (muhasebe fişi kesilmez). Döner: {not, sorun, tam}.
         Aynı firma/dönem/tür için sonuç 20 dk saklanır: otomatik tekrar denemeleri getirmeyi yeniden BAŞLATMAZ (kısmi kayıttan
@@ -1291,7 +1291,7 @@ class Isci:
         e = onbellek.get(k)
         if e and time.time() - e[0] < 1200:
             return {**e[1], "onbellek": True}
-        araliklar, notlar = luca_sorgu.utts_araliklari(ay, yil)
+        araliklar, notlar = luca_sorgu.getir_araliklari(ay, yil, son_gun)      # e-SMM: son_gun=10 (12.12.2026)
         yapilan, sorun, yeni, kayitli = [], False, 0, 0
         try:
             d = luca.donem_bilgisi(self.ctx, pg, sid, donem_id)
@@ -1565,23 +1565,35 @@ class Isci:
         sonuc["tam"] = all(sonuc[t]["tam"] and not sonuc[t].get("eksik") for t in ("efatura", "earsiv"))
         return sonuc
 
+    def _luca_esmm_on_getir(self, pg, sid, anahtar, ay, yil, ad):
+        """luca_esmm_alis/satis'tan önce Luca'da 'GİB'den Getir' (kullanıcı kararı 12.12.2026): beyan ayı + sonraki ayın 1'i–10'u.
+        Döner: _luca_ae_on_getir biçiminde {"esmm": {...}, "tam": bool}."""
+        donem_id = luca.firma_sec(pg, sid, yil, ay, self._log, self._iptal_mi)
+        ekran = luca.AE_ESMM_TURLERI[luca_sorgu.ESMM_SORGULARI[anahtar]]
+        r = self._luca_getir(pg, sid, donem_id, ekran, ay, yil, ad, toplam_sn=1200, bitis=time.monotonic() + 1200,
+                             son_gun=luca_sorgu.ESMM_SON_GUN)
+        if r["sorun"] and not r.get("onbellek") and not self._luca_kontrol():
+            self.__dict__.get("_getir_onbellek", {}).pop((str(sid), yil, ay, ekran), None)
+            raise LucaOturumYok("Luca oturumu GİB'den Getir sırasında düştü")
+        return {"esmm": r, "tam": r["tam"] and not r.get("eksik")}
+
     @staticmethod
-    def _ae_getir_isaretle(s, getir):
-        """AE sorgu sonucuna GİB'den Getir durumunu yazar. getir None: kapalıydı."""
+    def _ae_getir_isaretle(s, getir, turler=("efatura", "earsiv")):
+        """AE / e-SMM sorgu sonucuna GİB'den Getir durumunu yazar. getir None: kapalıydı."""
         if getir is None:
             s["mesaj"] = "GİB'den Getir yapılmadı (kapalı); yalnız Luca'ya daha önce getirilmiş belgeler. " + s["mesaj"]
             return s
         s["getir"] = {"tam": getir["tam"], **{t: {k: getir[t].get(k) for k in ("not", "sorun", "eksik", "yeni", "onbellek")}
-                                              for t in ("efatura", "earsiv")}}
-        ad = {"efatura": "e-fatura", "earsiv": "e-arşiv"}
-        sorunlu = [t for t in ("efatura", "earsiv") if getir[t]["sorun"] or not getir[t]["tam"] or getir[t].get("eksik")]
+                                              for t in turler}}
+        ad = {"efatura": "e-fatura", "earsiv": "e-arşiv", "esmm": "e-SMM"}
+        sorunlu = [t for t in turler if getir[t]["sorun"] or not getir[t]["tam"] or getir[t].get("eksik")]
 
         def not_(t):
             return (getir[t]["not"] or "") + (" (son 20 dk içinde yapılmış getirmenin sonucu)" if getir[t].get("onbellek") else "")
         if not sorunlu:
-            s["mesaj"] += " " + " ".join(f"{ad[t]}: {not_(t)}" for t in ("efatura", "earsiv") if getir[t]["not"])
+            s["mesaj"] += " " + " ".join(f"{ad[t]}: {not_(t)}" for t in turler if getir[t]["not"])
             s["kapsam"] = str(s.get("kapsam") or "").replace("(Luca'ya getirilmiş belgeler)", "(Luca'da GİB'den getirildikten sonra)")
-            if s["durum"] == "kayit_yok":
+            if s["durum"] == "kayit_yok" and "esmm" not in turler:      # e-SMM'nin kendi mesajı (dönem dışı uyarıları) korunur
                 s["mesaj"] = "Luca'da GİB'den Getir yapıldı; bu ay için belge yok."
             return s
         uyari = "UYARI: GİB'den Getir tamamlanamadı (" + "; ".join(f"{ad[t]}: {not_(t) or 'yapılamadı'}" for t in sorunlu) + \
@@ -1601,14 +1613,20 @@ class Isci:
         if pg is None or pg.frame(name="frm4") is None:
             raise LucaOturumYok("Luca penceresi açık değil")
         ae = anahtar in ("luca_ae_alis", "luca_ae_satis")
+        esmm = anahtar in luca_sorgu.ESMM_SORGULARI
+        getir_acik = (secim or {}).get("ae_getir", True) is not False
         getir = None
         try:
-            if ae and (secim or {}).get("ae_getir", True) is not False:
+            if ae and getir_acik:
                 getir = self._luca_ae_on_getir(pg, sid, anahtar, ay, yil, ad)
+            elif esmm and getir_acik:
+                getir = self._luca_esmm_on_getir(pg, sid, anahtar, ay, yil, ad)
             s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi,
-                                           onbellek=self._luca_onbellek)
+                                           onbellek=self._luca_onbellek, yaz=getir_acik)
             if ae:
                 s = self._ae_getir_isaretle(s, getir)
+            elif esmm:
+                s = self._ae_getir_isaretle(s, getir, ("esmm",))
         except luca.Iptal:
             raise
         except luca.LucaHatasi as e:

@@ -6,6 +6,7 @@ Bordro Dökümü.
 """
 import calendar
 import re
+import time
 from datetime import date, datetime
 
 import emukellef
@@ -21,19 +22,25 @@ SORGULAR = [
     ("luca_hesap_plani", "Luca Hesap Planı"),
     ("luca_ae_alis", "Luca Akıllı Entegrasyon Alış Belgeleri"),
     ("luca_ae_satis", "Luca Akıllı Entegrasyon Satış Belgeleri"),
+    ("luca_esmm_alis", "Luca e-SMM Alış (serbest meslek makbuzları)"),
+    ("luca_esmm_satis", "Luca e-SMM Satış (serbest meslek makbuzları)"),
     ("luca_bordro", "Luca Bordro Dökümü"),
     ("luca_utts", "Luca UTTS Akaryakıt Giderleri"),
 ]
 ANAHTARLAR = {k for k, _ in SORGULAR}
 AD = dict(SORGULAR)
 BIRIM = {"luca_kebir": "hesap", "luca_mizan_ay": "hesap", "luca_mizan_yil": "hesap", "luca_ae_alis": "belge", "luca_ae_satis": "belge",
-         "luca_bordro": "satır", "luca_utts": "fiş", "luca_hesap_plani": "hesap"}
+         "luca_bordro": "satır", "luca_utts": "fiş", "luca_hesap_plani": "hesap",
+         "luca_esmm_alis": "makbuz", "luca_esmm_satis": "makbuz"}
+ESMM_SORGULARI = {"luca_esmm_alis": "alis", "luca_esmm_satis": "satis"}
+ESMM_SON_GUN = 10      # e-SMM: beyan ayı + sonraki ayın 1-10'u getirilir (kullanıcı kararı 12.12.2026)
 KDV_KEBIRLERI = ("190", "191", "391", "360")
 BOS_BORDRO_SATIRI = 11        # bordrosu olmayan ayda Luca yalnız başlık satırlarını döndürür (19.11.2026'da görüldü)
 KAYNAK_ADI = {"gib_efatura_alis": "GİB e-fatura", "gib_efatura_satis": "GİB e-fatura", "gib_ebelge_alis": "GİB e-arşiv",
               "gib_ebelge_satis": "GİB e-arşiv", "turmob_alis": "TÜRMOB", "turmob_satis": "TÜRMOB", "isnet_alis": "İşnet",
               "isnet_satis": "İşnet", "efix": "Luca Ön Muhasebe", "belge_app": "BelgeApp", "qr_alis": "QR", "qr_satis": "QR",
-              "treewin": "TreeWin", "gib_530": "GİB"}
+              "treewin": "TreeWin", "gib_530": "GİB", "gib_esmm_alis": "GİB e-SMM",
+              "gib_esmm_satis": "GİB e-SMM"}
 
 
 def _tl(v):
@@ -256,10 +263,11 @@ def ae_tekillestir(tablo):
 
 
 # ================================================================ çalıştırma
-def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, onbellek=None):
+def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, onbellek=None, yaz=True):
     """Luca'da firma/dönem açılır, sorgu çalışır. Döner: (sonuç, dosya | None).
     dosya: {"tur": 'kebir'|'mizan'|'hesap_plani'|'bordro'|'utts', "bayt", "bas": date, "bit": date}  (kaydı çağıran yapar)
     onbellek: aynı koşunun sözlüğü; kebir satırları burada tutulur, mizanlar aynı firma/dönemin kebirinden hesaplanır.
+    yaz: False ise e-SMM'de ünvan Luca'ya yazılmaz (GİB'den Getir kapalıyken sorgu tümüyle salt okunur).
     luca.LucaHatasi çağırana çıkar (oturum düşmesi vb. orada ele alınır)."""
     ad = AD[anahtar]
     donem_id = luca.firma_sec(pg, sirket_id, yil, ay, gunluk, iptal)
@@ -360,6 +368,11 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, 
             mesaj = "ACİL: aynı belge iki ayrı fişte: " + "; ".join(iki_fis[:5]) + (" …" if len(iki_fis) > 5 else "") + ". " + mesaj
         return emukellef._sonuc(ad, kapsam, "veri", mesaj, kolonlar, tablo), None
 
+    if anahtar in ESMM_SORGULARI:
+        keb = (onbellek or {}).get("kebir")
+        kebir = keb[2] if keb and keb[0] == str(sirket_id) and keb[1] == str(donem_id) else None
+        return _esmm_calistir(ctx, pg, sirket_id, donem_id, ay, yil, ESMM_SORGULARI[anahtar], ad, gunluk, iptal, yaz, kebir)
+
     if anahtar == "luca_utts":
         return _utts_calistir(ctx, pg, sirket_id, ay, yil, ad, gunluk, iptal)
 
@@ -399,6 +412,11 @@ def _num(v):
 def utts_araliklari(ay, yil, bugun=None):
     """GİB'den getir aralıkları (kullanıcı kararı 19.11.2026): beyan döneminin ilk-son günü + sonraki ayın 1'i-15'i (bugünü geçmez).
     Luca aralığın aynı ay içinde olmasını istediğinden iki ayrı aralıktır. Döner: (aralıklar, notlar)"""
+    return getir_araliklari(ay, yil, 15, bugun)
+
+
+def getir_araliklari(ay, yil, son_gun=15, bugun=None):
+    """Beyan ayının tamamı + sonraki ayın 1'i - son_gun'ü (bugünü geçmez); e-SMM'de son_gun=10. Döner: (aralıklar, notlar)"""
     bugun = bugun or date.today()
     bas, bit = ay_araligi(ay, yil)
     araliklar, notlar = [], []
@@ -408,7 +426,7 @@ def utts_araliklari(ay, yil, bugun=None):
     s_ay, s_yil = (1, yil + 1) if ay == 12 else (ay + 1, yil)
     s_bas = date(s_yil, s_ay, 1)
     if s_bas <= bugun:                          # Aralık döneminde bu aralık yeni yılın Luca döneminde getirilir
-        araliklar.append((s_bas, min(date(s_yil, s_ay, 15), bugun)))
+        araliklar.append((s_bas, min(date(s_yil, s_ay, son_gun), bugun)))
     return araliklar, notlar
 
 
@@ -515,3 +533,230 @@ def _utts_calistir(ctx, pg, sirket_id, ay, yil, ad, gunluk, iptal):
     sonuc = emukellef._sonuc(ad, kapsam, "hata" if hatalar else "veri",
                              " ".join(notlar + [mesaj] + ([f"Sorun: {'; '.join(hatalar[:5])}"] if hatalar else [])), kolonlar, tablo)
     return sonuc, dosya
+
+
+# ================================================================ GİB e-SMM (serbest meslek makbuzu) — kullanıcı kararı 12.12.2026
+# Akış (tarayici önce Luca'da 'GİB'den Getir' yapar: beyan ayı + sonraki ayın 1-10'u): liste (önceki ay başı – getir sonu) → her makbuzun
+# detayı (brüt/KDV/stopaj; salt okunur) → ünvanı '?????' gelenler için 'Unvan Sorgula' (karşı taraf VKN'si detayla doğrulananlar) →
+# yeniden liste ('Yenile') → tablo + Excel. Toplamlar yalnız beyan ayı tarihli, kesin iptal olmayan makbuzlardan.
+ESMM_KOLONLAR = ["Tarih", "Makbuz no", "VKN/TCKN", "Ünvan", "Brüt", "KDV oranı", "KDV", "GV stopajı", "KDV tevkifatı", "Net ödenecek",
+                 "Onay", "Fiş no", "İptal/itiraz", "Dönem", "ETTN", "Kebirde (evrak no)"]
+
+
+def _r2(x):
+    return round(float(x or 0) + 0.0, 2)
+
+
+def esmm_tutarlari(d):
+    """Detaydan tutarlar (her tutar TEK kaynaktan; 'vergi' sözlüğü toplama katılmaz, yalnız yedek): (brüt, KDV oranı metni, KDV, stopaj,
+    tevkifat, net) ya da detay yoksa None."""
+    if not d:
+        return None
+    satirlar = d.get("satirlar") or []
+    brut = _num(d.get("toplam")) if d.get("toplam") not in (None, "") else sum(_num(x.get("tutar")) for x in satirlar)
+    kdv_s = d.get("kdv") or {}
+    kdv = sum(_num(v) for v in kdv_s.values()) if kdv_s else sum(_num(x.get("kdvTutar")) for x in satirlar)
+    vergi = d.get("vergi") or {}
+    stopaj = _num(d.get("stopaj")) if d.get("stopaj") not in (None, "") else _num(vergi.get("0003"))
+    tev_s = d.get("tevkifat") or {}
+    tevkifat = sum(_num(v) for v in tev_s.values()) if tev_s else sum(_num(x.get("tevkifatTutar")) for x in satirlar)
+    oranlar = sorted({str(k).split("_")[0] for k in kdv_s} or {str(x.get("kdvOran")) for x in satirlar if x.get("kdvOran") not in (None, "")})
+    oran = ", ".join(f"%{o}" for o in oranlar if o not in ("", "None"))
+    return _r2(brut), oran, _r2(kdv), _r2(stopaj), _r2(tevkifat), _r2(brut + kdv - stopaj - tevkifat)
+
+
+def _esmm_donem(tarih, ay, yil):
+    t = _tarih(tarih)
+    if t is None:
+        return "?"
+    if (t.year, t.month) == (yil, ay):
+        return "beyan ayı"
+    o_ay, o_yil = (12, yil - 1) if ay == 1 else (ay - 1, yil)
+    s_ay, s_yil = (1, yil + 1) if ay == 12 else (ay + 1, yil)
+    if (t.year, t.month) == (o_yil, o_ay):
+        return "önceki ay"
+    if (t.year, t.month) == (s_yil, s_ay):
+        return "sonraki ay"
+    return f"{t:%m.%Y}"
+
+
+def esmm_tekillestir(liste):
+    """Aynı makbuzun (ETTN; yoksa VKN + belge no) tekrar eden satırlarını teke indirir; fiş no dolu olan tutulur. Döner: (liste, mükerrer)"""
+    gruplar, sira = {}, []
+    for b in liste:
+        k = str(b.get("ettn") or "").strip().lower() or (str(b.get("alici_vkn_tckn") or "").strip(), str(b.get("belge_numarasi") or ""))
+        if k not in gruplar:
+            gruplar[k] = []
+            sira.append(k)
+        gruplar[k].append(b)
+    out = [sorted(gruplar[k], key=lambda b: not str(b.get("fis_no") or "").strip())[0] for k in sira]
+    return out, len(liste) - len(out)
+
+
+def kebir_evraklari(satirlar):
+    """Kebir satırlarından evrak no → fiş no'lar (sütun 5 evrak no, 4 fiş no). Elle kesilmiş makbuz fişlerini bulmak için."""
+    out = {}
+    for r in (satirlar or [])[1:]:
+        if len(r) < 6:
+            continue
+        ev = str(r[5] or "").strip().upper()
+        if ev:
+            fis = r[4] if r[4] not in (None, "") else r[3]
+            fis = str(int(fis)) if isinstance(fis, float) and fis.is_integer() else str(fis or "")
+            out.setdefault(ev, set()).add(fis)
+    return out
+
+
+def esmm_tablosu(liste, detaylar, ay, yil, kebir_ev=None):
+    """liste: akilli_entegrasyon_listesi satırları; detaylar: {belge no: detay}; kebir_ev: kebir_evraklari() (None: kebir yok).
+    Döner: (kolonlar, tablo)"""
+    tablo = []
+    for b in liste:
+        no = str(b.get("belge_numarasi") or "")
+        t = esmm_tutarlari(detaylar.get(no))
+        brut, oran, kdv, stopaj, tev, net = t if t else ("", "", "", "", "", "")
+        unvan = str(b.get("alici_unvan_ad_soyad") or "").strip(" -")
+        tablo.append([str(b.get("belge_tarihi") or ""), no, str(b.get("alici_vkn_tckn") or ""), "" if re.fullmatch(r"\?+", unvan) else unvan,
+                      brut, oran, kdv, stopaj, tev, net, str(b.get("onay_durumu") or ""), str(b.get("fis_no") or ""), _iptal_metni(b),
+                      _esmm_donem(b.get("belge_tarihi"), ay, yil), str(b.get("ettn") or "").split("#")[0],
+                      "" if kebir_ev is None else ", ".join(sorted(kebir_ev.get(no.upper(), ())))])
+    tablo.sort(key=lambda r: (r[0][6:10] + r[0][3:5] + r[0][:2], r[1]))
+    return list(ESMM_KOLONLAR), tablo
+
+
+def esmm_xlsx(kolonlar, tablo, baslik):
+    import io
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "e-SMM"
+    ws.append([baslik])
+    ws.append(kolonlar)
+    for r in tablo:
+        ws.append(r)
+    tampon = io.BytesIO()
+    wb.save(tampon)
+    return tampon.getvalue()
+
+
+def esmm_ozet(tablo, yon, ay, yil, notlar=(), kebir_var=False):
+    """Mesaj + durum (saf işlev; testlenir). Döner: (durum, mesaj)."""
+    ay_adi = f"{AYLAR[ay - 1]} {yil}"
+    beyan = [r for r in tablo if r[13] == "beyan ayı"]
+    gecerli = [r for r in beyan if not (r[12] and re.search(r"iptal", r[12], re.I) and not re.search(r"red|ret", r[12], re.I))]
+    tutarsiz = [r for r in gecerli if r[4] == ""]
+    parca = list(notlar)
+    if not beyan:
+        durum = "kayit_yok"
+        parca.append(f"{ay_adi} tarihli e-SMM makbuzu yok.")
+    else:
+        durum = "veri"
+        t = lambda i: _tl(sum(r[i] for r in gecerli if r[i] != ""))
+        fisli = sum(1 for r in beyan if r[11] or r[15])
+        parca.append(f"{ay_adi}: {len(beyan)} makbuz" + (f" ({len(beyan) - len(gecerli)} iptal, toplama katılmadı)" if len(beyan) != len(gecerli) else "")
+                     + f"; brüt {t(4)}, KDV {t(6)}, GV stopajı {t(7)}" + (f", KDV tevkifatı {t(8)}" if any(r[8] for r in gecerli) else "")
+                     + f", net {t(9)}" + (" (KISMİ: tutarı alınamayan makbuz var)" if tutarsiz else "")
+                     + f"; {fisli} muhasebeleşmiş, {len(beyan) - fisli} muhasebeleşmemiş"
+                     + (" (AE fiş no ya da kebirde evrak no)." if kebir_var else " (yalnız AE fiş no'ya göre; kebir bu koşuda yok, elle kesilmiş fiş "
+                        "kontrol edilemedi — luca_kebir ile birlikte çalıştırın)."))
+        elle = [r for r in beyan if r[15] and not r[11]]
+        if elle:
+            parca.append(f"{len(elle)} makbuz kebirde elle kayıtlı (AE'de fiş no boş; e-SMM ekranından YENİDEN muhasebeleştirmeyin): "
+                         + ", ".join(f"{r[1]} (fiş {r[15]})" for r in elle[:5]) + ".")
+        parca.append("Alış: KDV1 indirim (191) ve MUHSGK serbest meslek stopajı (360) ile karşılaştırın." if yon == "alis" else
+                     "Satış: hesaplanan KDV (391) ve 193 peşin ödenen stopaj ile karşılaştırın.")
+        if tutarsiz:
+            durum = "hata"
+            parca.append(f"UYARI: {len(tutarsiz)} makbuzun tutarı Luca'dan alınamadı: " + ", ".join(r[1] for r in tutarsiz[:5]) + ".")
+    iptalli = [r for r in tablo if r[12]]
+    if iptalli:
+        parca.insert(0, f"ACİL: {len(iptalli)} makbuzda iptal/itiraz bilgisi var: " + "; ".join(f"{r[1]} {r[3][:25]} ({r[12]})" for r in iptalli[:5]) + ".")
+    disi = [r for r in tablo if r[13] == "önceki ay" and not r[11] and not r[15]]
+    if disi:
+        parca.insert(0, f"UYARI: önceki ay tarihli {len(disi)} makbuz muhasebeleşmemiş (geç gelmiş olabilir; KDV indirimi ve stopaj dönemini kontrol edin): "
+                     + "; ".join(f"{r[0]} {r[1]} {r[3][:25]} brüt {_tl(r[4]) if r[4] != '' else '?'}" for r in disi[:5]) + ".")
+    sonraki = [r for r in tablo if r[13] == "sonraki ay"]
+    if sonraki:
+        parca.append(f"Bilgi: sonraki ay tarihli {len(sonraki)} makbuz listede (bu döneme ait değil, toplama katılmadı).")
+    unvansiz = [r for r in tablo if not r[3]]
+    if unvansiz:
+        parca.append(f"{len(unvansiz)} makbuzda ünvan hâlâ boş (Unvan Sorgula sonuç vermedi).")
+    return durum, " ".join(parca)
+
+
+def _esmm_calistir(ctx, pg, sirket_id, donem_id, ay, yil, yon, ad, gunluk, iptal, yaz=True, kebir=None):
+    tur = luca.AE_ESMM_TURLERI[yon]
+    araliklar, _ = getir_araliklari(ay, yil, ESMM_SON_GUN)
+    ay_bas, ay_bit = ay_araligi(ay, yil)
+    l_bas = date(yil - 1, 12, 1) if ay == 1 else date(yil, ay - 1, 1)
+    l_bit = max([b for _, b in araliklar] + [ay_bit])
+    kapsam = (f"Belge tarihi {AYLAR[ay - 1]} {yil} (liste {l_bas:%d.%m.%Y} - {l_bit:%d.%m.%Y}); GİB'den getir: {AYLAR[ay - 1]} tamamı + "
+              f"{AYLAR[ay % 12]} 1-{ESMM_SON_GUN}")
+    notlar, hatalar = [], []
+
+    def listele():
+        liste = luca.akilli_entegrasyon_listesi(ctx, pg, sirket_id, "esmm_" + yon, l_bas, l_bit, iptal)
+        liste = [b for b in liste if str(b.get("entegrasyon_tur") or tur) == tur]
+        return esmm_tekillestir(liste)
+
+    liste, mukerrer = listele()
+    if not liste:
+        kolonlar, tablo = esmm_tablosu([], {}, ay, yil)
+        durum, mesaj = esmm_ozet(tablo, yon, ay, yil)
+        return emukellef._sonuc(ad, kapsam, durum, mesaj, kolonlar), None
+
+    # detay: beyan ayı makbuzları + muhasebeleşmemiş önceki ay makbuzları (ünvan doğrulaması da bunlardan)
+    fr = luca.ae_belge_ekrani(pg, sirket_id, donem_id, tur)
+    detaylar, alinamayan = {}, []
+    for b in liste:
+        dn = _esmm_donem(b.get("belge_tarihi"), ay, yil)
+        if dn != "beyan ayı" and (str(b.get("fis_no") or "").strip() or dn != "önceki ay") and not luca._unvansiz(b):
+            continue
+        if iptal():
+            raise luca.Iptal("İptal edildi.")
+        d, h = luca.ae_esmm_detay(fr, b, tur, sirket_id, donem_id)
+        no = str(b.get("belge_numarasi") or "")
+        if d:
+            detaylar[no] = d
+        else:
+            alinamayan.append(f"{no}: {h}")
+        time.sleep(0.3)
+    if alinamayan:
+        hatalar.append("detay alınamadı: " + "; ".join(alinamayan[:3]))
+
+    # ünvan sorgula: yalnız ünvanı '?????' olan ve VKN'si detayda karşı taraf olarak doğrulanan makbuzlar
+    unvansiz = [b for b in liste if luca._unvansiz(b) and str(b.get("alici_vkn_tckn") or "").strip()]
+    if unvansiz and not yaz:
+        notlar.append(f"{len(unvansiz)} makbuzda ünvan '?????' (GİB'den Getir kapalı olduğundan Unvan Sorgula yapılmadı).")
+    elif unvansiz:
+        dogru = set()
+        for b in unvansiz:
+            d = detaylar.get(str(b.get("belge_numarasi") or ""))
+            if not d:
+                continue
+            karsi, kendi = (d["tedarikci"], d["musteri"]) if yon == "alis" else (d["musteri"], d["tedarikci"])
+            vkn = str(b.get("alici_vkn_tckn") or "").strip()
+            if vkn.lstrip("0") == str(karsi.get("vkn") or "").lstrip("0") and vkn.lstrip("0") != str(kendi.get("vkn") or "").lstrip("0"):
+                dogru.add(str(b.get("belge_numarasi") or ""))
+        atlanan = len(unvansiz) - len(dogru)
+        if dogru:
+            u = luca.ae_unvan_sorgula(fr, tur, sirket_id, donem_id, liste, vkn_izinli=dogru)
+            notlar.append(f"Unvan Sorgula: {u['yazilan']} makbuza ünvan yazıldı"
+                          + (f"; GİB'de ünvanı bulunamayan VKN/TCKN: {', '.join(u['bulunamayan'][:5])}" if u["bulunamayan"] else "") + ".")
+            hatalar += [f"ünvan {m[:80]}" for m in u["hatalar"][:3]]
+            if u["yazilan"]:
+                liste, mukerrer = listele()             # ekrandaki "Yenile"
+        if atlanan:
+            notlar.append(f"{atlanan} makbuzda karşı taraf VKN'si detayla doğrulanamadığından ünvan sorgulanmadı.")
+    if mukerrer:
+        notlar.append(f"{mukerrer} mükerrer satır (aynı ETTN) teke indirildi.")
+
+    kebir_ev = kebir_evraklari(kebir) if kebir is not None else None
+    kolonlar, tablo = esmm_tablosu(liste, detaylar, ay, yil, kebir_ev)
+    durum, mesaj = esmm_ozet(tablo, yon, ay, yil, notlar, kebir_var=kebir_ev is not None)
+    if hatalar:
+        mesaj += " Sorun: " + "; ".join(hatalar[:5])
+        if durum == "kayit_yok":
+            durum = "hata"
+    bayt = esmm_xlsx(kolonlar, tablo, f"Luca GİB e-SMM {'Alış' if yon == 'alis' else 'Satış'} — {kapsam}")
+    return emukellef._sonuc(ad, kapsam, durum, mesaj, kolonlar, tablo), {"tur": "esmm_" + yon, "bayt": bayt, "bas": l_bas, "bit": l_bit}

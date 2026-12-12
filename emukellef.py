@@ -821,7 +821,7 @@ def beyanname_tahakkuk(ctx, mid, ay, yil, iptal=lambda: False, vergiler=None, od
                 raise ValueError("Beyanname satırı beklenen yapıda değil")
             tur_metin, donem = _html_metin(h[2]), _html_metin(h[3])
             tur, belge = _beyan_tur(tur_metin)
-            # dönem 'AA/YYYY' ya da 3 aylık beyanda 'AA-AA/YYYY' (27.11.2026: Asensan MUHSGK '07-09/2026'); 3 aylıkta dönem ayı son aydır
+            # dönem 'AA/YYYY' ya da 3 aylık beyanda 'AA-AA/YYYY' (27.11.2026: bir firmanın MUHSGK'sı '07-09/2026'); 3 aylıkta dönem ayı son aydır
             dm = re.fullmatch(r"(?:(\d{2})-)?(\d{2})/(\d{4})", donem)
             d_bas, d_ay, d_yil = (int(dm.group(1)) if dm.group(1) else None, int(dm.group(2)), int(dm.group(3))) if dm else (None, 0, 0)
             if dm and not (1 <= d_ay <= 12 and (d_bas is None or 1 <= d_bas <= d_ay)):

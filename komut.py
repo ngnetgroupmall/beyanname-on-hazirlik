@@ -157,7 +157,10 @@ def k_ac(a):
     if bat is None:
         yaz("Başlatıcı bulunamadı (Beyanname On Hazirlik.bat); programı elle açın.")
         return 2
-    subprocess.Popen(["cmd", "/c", "start", "", "/min", str(bat)], cwd=str(bat.parent), creationflags=0x00000008 | 0x00000200)
+    # 'start <bat>' .bat'ı 'cmd /K' ile açar ve program kapanınca boş komut penceresi kalır (12.12.2026). Başlatıcı penceresiz
+    # 'cmd /c' ile çalışır; .bat programı pythonw + baslat.pyw ile konsolsuz açıp hemen biter.
+    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(bat.parent), creationflags=0x08000000 | 0x00000200,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     son = time.time() + 60
     while time.time() < son:
         time.sleep(1.5)
@@ -355,9 +358,9 @@ def _sonuc_yaz(k):
             yaz("  Atlanan: " + ", ".join(t["atlanan"]))
 
 
-KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat")       # onhazirlik.KDV_DISI ile aynı (kullanıcı kararı 10.12.2026)
-PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / Ödeme-Alındı / GİB tahsilat hariç",
-             "muhsgk-seti": "MUHSGK işi: muhsgk, luca_bordro, sgk6661, alindi, luca_kebir"}
+KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat", "luca_esmm_satis")   # onhazirlik.KDV_DISI ile aynı (10.12 / 12.12.2026)
+PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / Ödeme-Alındı / GİB tahsilat / e-SMM satış hariç",
+             "muhsgk-seti": "MUHSGK işi: muhsgk, luca_bordro, sgk6661, alindi, luca_kebir, luca_esmm_alis"}
 
 
 def sorgu_ac(liste):
@@ -372,7 +375,7 @@ def sorgu_ac(liste):
         if s == "kdv":
             out += [k for k in tum if k not in KDV_DISI]
         elif s == "muhsgk-seti":
-            out += [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir") if k in tum]
+            out += [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir", "luca_esmm_alis") if k in tum]
         else:
             out.append(s)
     return list(dict.fromkeys(out))
@@ -645,7 +648,7 @@ def main(argv=None):
         if ad == "calistir":
             x.add_argument("--sorgu", nargs="+", required=True)
             x.add_argument("--gib-yok", action="store_true", help="e-fatura/e-arşiv/e-tebligatta GİB'den yeniden sorgulama (hızlı, eksik olabilir)")
-            x.add_argument("--ae-getir-yok", action="store_true", help="luca_ae_alis/satis öncesi Luca'da GİB'den Getir yapma "
+            x.add_argument("--ae-getir-yok", action="store_true", help="luca_ae_alis/satis ve luca_esmm_alis/satis öncesi Luca'da GİB'den Getir (ve e-SMM ünvan yazımı) yapma "
                            "(varsayılan: yapılır; kullanıcı kararı 11.12.2026)")
             x.add_argument("--pdf", action="store_true")
             x.add_argument("--bekle", type=int, default=7200)       # AE öncesi GİB'den Getir yön başına 20 dk sürebilir

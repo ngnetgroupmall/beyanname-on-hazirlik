@@ -371,7 +371,8 @@ def _diger_bolumu(sonuclar):
 LUCA_ADLARI = {"kebir": "Luca Defteri Kebir", "mizan_ay": "Luca Mizan (seçilen ay)", "mizan_yil": "Luca Mizan (01.01 - ay sonu)",
                "hesap_plani": "Luca Hesap Planı",
                "ae_alis": "Luca Akıllı Entegrasyon Alış Belgeleri", "ae_satis": "Luca Akıllı Entegrasyon Satış Belgeleri",
-               "bordro": "Luca Bordro Dökümü", "utts": "Luca UTTS Akaryakıt Giderleri"}
+               "bordro": "Luca Bordro Dökümü", "utts": "Luca UTTS Akaryakıt Giderleri",
+               "esmm_alis": "Luca e-SMM Alış (serbest meslek makbuzları)", "esmm_satis": "Luca e-SMM Satış (serbest meslek makbuzları)"}
 KDV_HESAP_ONEKLERI = ("190", "191", "391", "360")
 
 
@@ -442,7 +443,7 @@ def _luca_bolumu(sonuclar, dokum_kayitlari):
     if not any(bul.values()):
         return ["Luca sorguları bu çalıştırmada seçilmedi."]
     s = []
-    for k in ("kebir", "mizan_ay", "mizan_yil", "hesap_plani", "ae_alis", "ae_satis", "bordro", "utts"):
+    for k in ("kebir", "mizan_ay", "mizan_yil", "hesap_plani", "ae_alis", "ae_satis", "esmm_alis", "esmm_satis", "bordro", "utts"):
         x = bul[k]
         if x is None:
             continue

@@ -953,7 +953,9 @@ def bordro_indir(ctx, pg, sirket_id, donem_id, ay, yil, gunluk, iptal=lambda: Fa
 # ================================================================ Akıllı Entegrasyon (yalnız LİSTE okunur)
 # DİKKAT: bu ekrandaki kaydet/sil/fiş kes/muhasebeleştir/iptal kaydet adresleri (gib530/fatura_kaydet.jq, fis_kes.jq, ...)
 # programdan ASLA çağrılmaz; yalnız gib530/fatura_list.jq (liste) kullanılır.
-AE_TURLERI = {"alis": ("ortak_fatura_alis", "1"), "satis": ("ortak_fatura_satis", "2")}
+AE_TURLERI = {"alis": ("ortak_fatura_alis", "1"), "satis": ("ortak_fatura_satis", "2"),
+              # GİB e-SMM (serbest meslek makbuzu) ekranları (kullanıcı kararı 12.12.2026); gelirGider = ekranın global `tur` değişkeni
+              "esmm_alis": ("gib_esmm_alis", "1"), "esmm_satis": ("gib_esmm_satis", "2")}
 
 
 def akilli_entegrasyon_listesi(ctx, pg, sirket_id, yon, bas, bit, iptal=lambda: False):
@@ -995,6 +997,12 @@ def akilli_entegrasyon_listesi(ctx, pg, sirket_id, yon, bas, bit, iptal=lambda: 
 # GİB e-Belge kullanıcı kodu/şifresi ekranın kendi kutularından SAYFA İÇİNDE okunur; Python'a, günlüğe, sonuca ALINMAZ.
 AE_BELGE_TURLERI = {("alis", "efatura"): "gib_efatura_alis", ("satis", "efatura"): "gib_efatura_satis",
                     ("alis", "earsiv"): "gib_ebelge_alis", ("satis", "earsiv"): "gib_ebelge_satis"}
+# GİB e-SMM ekranları (12.12.2026): ekran, GİB'den Getir, ünvan sorgula, detay ve muhasebeleştirme için; fatura yedeği (XML 'view') için DEĞİL
+AE_ESMM_TURLERI = {"alis": "gib_esmm_alis", "satis": "gib_esmm_satis"}
+AE_EKRAN_TURLERI = frozenset(AE_BELGE_TURLERI.values()) | frozenset(AE_ESMM_TURLERI.values())
+# GİB'den Getir'de "o gün belge yok" mesajları (hata sayılmaz). JS'e verilir (RegExp, 'i'); Python re ile de aynı anlamda çalışır.
+AE_BOS_GUN_DESENLERI = (r"aralığında[\s\S]{0,80}?(fatura|belge)\s+bulun(amad|mamakta)",      # e-fatura / e-arşiv (11.12.2026)
+                        r"(adına|için)\s+E-?Serbest\s+Meslek\s+Makbuzu\s+bulunmamaktadır")   # e-SMM alış 'adına', satış 'için' (12.12.2026)
 _AE_ISLEVLER = ("session", "prepareAjaxData")
 _AE_DEGISKENLER = ("menu_tur",)
 
@@ -1002,7 +1010,7 @@ _AE_DEGISKENLER = ("menu_tur",)
 def ae_belge_ekrani(pg, sirket_id, donem_id, tur, bekle_sn=30):
     """Akıllı Entegrasyon > GİB e-Belge ekranını (tur: AE_BELGE_TURLERI değeri) içerik çerçevesinde açar; çerçeveyi döndürür.
     Ekran türü, firma ve dönem doğrulanır; GİB e-Belge kullanıcı bilgisi ekranda yoksa LucaHatasi."""
-    if tur not in AE_BELGE_TURLERI.values():
+    if tur not in AE_EKRAN_TURLERI:
         raise LucaHatasi(f"Desteklenmeyen Akıllı Entegrasyon türü: {tur}")
     fr = _cerceve(pg, "frm3")
     fr.goto(_taban(pg) + "gib530.do?tur=" + tur + "&c_musteri_id=" + _musteri_id(pg), timeout=60_000)
@@ -1125,7 +1133,8 @@ _AE_GETIR_ISLEVLER = ("indir", "fatura_kaydet", "gib_ebelge_alis")
 def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
     """Ekranın indir() işlevini bas–bit (date) aralığı için BAŞLATIR ve hemen döner; ilerleme ae_getir_durum ile izlenir.
     Döner: çalıştırma kimliği. Ekran/firma/dönem beklenen değilse ya da ekran işlevleri yoksa LucaHatasi."""
-    r = fr.evaluate("""([tur, sirket, donem, bas, bit, adlar]) => {
+    r = fr.evaluate("""([tur, sirket, donem, bas, bit, adlar, bosDesen]) => {
+        const bosGun = bosDesen.map(p => new RegExp(p, 'i'));
         const eksik = adlar.filter(a => { try { return typeof eval(a) !== 'function'; } catch (e) { return true; } });
         if (eksik.length || typeof Luca === 'undefined' || typeof Luca.board !== 'function') return {hata: 'ekran', eksik: eksik};
         if (String(menu_tur) !== tur || String(session('SIRKET_ID')) !== sirket || String(session('DONEM_ID')) !== donem) return {hata: 'degisti'};
@@ -1155,7 +1164,8 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
                         // Ekranın gün gün döngüsü bitiş gününden bir SONRAKİ günü de sorguluyor; aralık dışındaki günün hatası sayılmaz
                         const sg = /Sorgulama Tarihi/i.test(s) ? gun(s) : '';
                         // boş gün: "aralığında fatura bulunamadı" / e-arşivde "aralığında … E-Arşiv Fatura bulunmamaktadır" (11.12.2026)
-                        if (/aralığında[\\s\\S]{0,80}?(fatura|belge)\\s+bulun(amad|mamakta)/i.test(s) || (sg && (sg < basG || sg > bitG))) d.bos_gun++;
+                        // e-SMM: "… adına E-Serbest Meslek Makbuzu bulunmamaktadır" (12.12.2026); desenler AE_BOS_GUN_DESENLERI
+                        if (bosGun.some(r => r.test(s)) || (sg && (sg < basG || sg > bitG))) d.bos_gun++;
                         else { d.hata++; if (d.hatalar.length < 5) d.hatalar.push(temiz(s)); }
                     }
                 }
@@ -1172,7 +1182,8 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
             geri();
         }
         return {hata: null, kimlik: d.kimlik};
-    }""", [tur, str(sirket_id), str(donem_id), f"{bas:%d/%m/%Y}", f"{bit:%d/%m/%Y}", list(_AE_GETIR_ISLEVLER)])
+    }""", [tur, str(sirket_id), str(donem_id), f"{bas:%d/%m/%Y}", f"{bit:%d/%m/%Y}", list(_AE_GETIR_ISLEVLER),
+          list(AE_BOS_GUN_DESENLERI)])
     if r.get("hata") == "ekran":
         raise LucaHatasi("Luca Akıllı Entegrasyon ekranında 'GİB'den Getir' işlevleri bulunamadı" +
                          (f" (eksik: {', '.join(r.get('eksik') or [])})" if r.get("eksik") else "") + ".")
@@ -1397,15 +1408,26 @@ def utts_unvan_sorgula(fr, sirket_id, kayitlar):
     istek = [{"belgeNumarasi": str(k.get("uttsFisNo") or ""), "ettn": str(k.get("ettn") or ""), "aliciVknTckn": str(k.get("mukellefVknTckn") or "").strip(),
               "belgeTarihi": str(k.get("belgeTarihi") or "")} for k in kayitlar if not str(k.get("mukellefUnvan") or "").strip()]
     istek = [x for x in istek if x["aliciVknTckn"]]
+    return _unvan_sorgula(fr, sirket_id, istek, "utts")
+
+
+def _unvan_sorgula(fr, sirket_id, istek, tur, kontrol=None):
+    """Ekranın 'Ünvan sorgula' akışı (gib530.js unvan_sorgula): VKN başına bir GİB sorgusu (cariAdresSorgulamaAction) ve bulunan
+    ünvan gib530/unvan_kaydet.jq ile kayda yazılır. istek: [{belgeNumarasi, ettn, aliciVknTckn, belgeTarihi}]. kontrol: (menu_tur,
+    sirket, donem) verilirse her yazımdan önce ekranın hâlâ o ekran/firma/dönem olduğu doğrulanır. Döner: {yazilan, bulunamayan, hatalar}"""
     if not istek:
         return {"yazilan": 0, "bulunamayan": [], "hatalar": []}
-    return fr.evaluate("""async ([liste, sid]) => {
-        const out = {yazilan: 0, bulunamayan: [], hatalar: []}, unvanlar = {};
+    r = fr.evaluate("""async ([liste, sid, tur, kontrol]) => {
+        const out = {yazilan: 0, bulunamayan: [], hatalar: [], degisti: false}, unvanlar = {};
         const bekle = ms => new Promise(r => setTimeout(r, ms));
+        const ayni = () => { if (!kontrol) return true;
+            try { return String(menu_tur) === kontrol[0] && String(session('SIRKET_ID')) === kontrol[1] && String(session('DONEM_ID')) === kontrol[2]; }
+            catch (e) { return false; } };
         const sorgula = vkn => new Promise((tamam, hata) => $j.ajax({
             url: "cariAdresSorgulamaAction.do?islem=seciliSorgula&tcNo=" + vkn + "&sirketId=" + sid + "&r=" + Math.random(),
             success: tamam, error: (x, s, e) => hata(e || s)}));
         for (const k of liste) {
+            if (!ayni()) { out.degisti = true; return out; }
             let unvan = unvanlar[k.aliciVknTckn];
             if (unvan === undefined) {
                 try {
@@ -1414,17 +1436,99 @@ def utts_unvan_sorgula(fr, sirket_id, kayitlar):
                     if (res.hata && res.hata !== "null") { out.hatalar.push(k.aliciVknTckn + ": " + res.hata); unvan = ""; }
                     else unvan = (res.unvan || "").trim();
                 } catch (e) { out.hatalar.push(k.aliciVknTckn + ": " + e); unvan = ""; }
+                if (/^\\?+$/.test(unvan)) unvan = "";
                 unvanlar[k.aliciVknTckn] = unvan;
                 if (!unvan && out.bulunamayan.indexOf(k.aliciVknTckn) < 0) out.bulunamayan.push(k.aliciVknTckn);
             }
             if (!unvan) continue;
-            const r = await fetchData("gib530/unvan_kaydet.jq", Object.assign({}, k, {sirket_id: sid, tur: "utts", aliciUnvanAdSoyad: unvan}));
+            if (!ayni()) { out.degisti = true; return out; }
+            const r = await fetchData("gib530/unvan_kaydet.jq", Object.assign({}, k, {sirket_id: sid, tur: tur, aliciUnvanAdSoyad: unvan}));
             if (r && r.success) out.yazilan++;
             else out.hatalar.push(k.belgeNumarasi + ": " + ((r && (r.error || r.warning)) || "belirsiz yanıt"));
             await bekle(300);
         }
         return out;
-    }""", [istek, str(sirket_id)])
+    }""", [istek, str(sirket_id), tur, list(kontrol) if kontrol else None])
+    if r.pop("degisti", False):
+        raise LucaHatasi("Luca'da açık ekran/firma/dönem ünvan sorgulama sırasında değişti; işlem durduruldu.")
+    return r
+
+
+def _unvansiz(b):
+    u = str(b.get("alici_unvan_ad_soyad") or "").strip()
+    return not u or bool(re.fullmatch(r"\?+", u))
+
+
+def ae_unvan_sorgula(fr, tur, sirket_id, donem_id, liste, vkn_izinli=None):
+    """e-SMM (ve QR) ekranlarındaki 'Unvan Sorgula' karşılığı: yalnız ünvanı '?????' ya da boş, VKN'si dolu satırlar için GİB'den ünvan
+    sorgulanır ve Luca kaydına yazılır (unvan_kaydet.jq; kullanıcı kararı 12.12.2026). vkn_izinli: verilirse yalnız bu kümedeki
+    (ör. makbuz detayında karşı taraf olarak doğrulanmış) belge no'lar işlenir. Döner: {yazilan, bulunamayan, hatalar}"""
+    if tur not in AE_ESMM_TURLERI.values():
+        raise LucaHatasi(f"Ünvan sorgulama bu ekran için açılmadı: {tur}")
+    istek = []
+    for b in liste:
+        vkn = str(b.get("alici_vkn_tckn") or "").strip()
+        no = str(b.get("belge_numarasi") or "")
+        if not vkn or not _unvansiz(b) or str(b.get("entegrasyon_tur") or tur) != tur:
+            continue
+        if vkn_izinli is not None and no not in vkn_izinli:
+            continue
+        istek.append({"belgeNumarasi": no, "ettn": str(b.get("ettn") or ""), "aliciVknTckn": vkn, "belgeTarihi": str(b.get("belge_tarihi") or "")})
+    return _unvan_sorgula(fr, sirket_id, istek, tur, kontrol=(tur, str(sirket_id), str(donem_id)))
+
+
+def ae_esmm_detay(fr, belge, tur, sirket_id, donem_id):
+    """Tek e-SMM makbuzunun ayrıntısı (ekranın muhasebeleştirmede yaptığı 'detail' isteği; SALT OKUNUR, Luca'da kayıt değişmez).
+    GİB e-Belge kullanıcı bilgisi sayfa içinde okunur, Python'a alınmaz. Döner: (detay | None, hata metni).
+    detay: {belgeNumarasi, belgeTarihi, toplam, stopaj, kdv{oran_: tutar}, vergi{kod: tutar}, matrah, musteri{vkn,unvan},
+    tedarikci{vkn,unvan}, satirlar[{aciklama, tutar, kdvOran, kdvTutar, tevkifatTutar, tevkifatOran}], paraBirimi, kur}"""
+    if tur not in AE_ESMM_TURLERI.values():
+        return None, "e-SMM ekranı değil"
+    if str(belge.get("entegrasyon_tur") or "") != tur:
+        return None, "belgenin kaynağı bu ekranla aynı değil"
+    r = fr.evaluate("""async ([belge, tur, sirket, donem]) => {
+        const ku = document.querySelector('#gib_kullanici_adi'), si = document.querySelector('#gib_sifre');
+        const gizli = [ku && ku.value, si && si.value].filter(x => x && x.length >= 3);
+        const temiz = (m) => { let t = String(m == null ? '' : m).replace(/<[^>]*>/g, ' '); for (const g of gizli) t = t.split(g).join('•••'); return t.trim().slice(0, 160); };
+        const out = {detay: null, hata: null, oturum: true};
+        try {
+            if (String(menu_tur) !== tur || String(session('SIRKET_ID')) !== sirket || String(session('DONEM_ID')) !== donem) {
+                out.hata = 'Luca ekranı/firma/dönem değişmiş'; out.degisti = true; return out;
+            }
+            const no = belge.belge_numarasi || '';
+            const data = {islem: 'detail', tevkifatAyristir: null, gibKullaniciKodu: ku ? ku.value : '', gibSifre: si ? si.value : '',
+                          ettn: [belge.ettn, belge.onay_durumu, belge.belge_turu, belge.bayi_no, belge.entegrator, no].map(x => x == null ? '' : x).join(':'),
+                          url: belge.url || ' ', belgeNumarasi: no};
+            const kes = new AbortController();
+            const sayac = setTimeout(() => kes.abort(), 90000);
+            const res = await fetch('gib530/' + tur + '.jq?t=' + Date.now(), {
+                method: 'POST', credentials: 'same-origin', redirect: 'error', signal: kes.signal,
+                headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}, body: prepareAjaxData(data, tur)});
+            const metin = await res.text();
+            clearTimeout(sayac);
+            if (res.status !== 200) { out.hata = 'HTTP ' + res.status; return out; }
+            const bas = metin.replace(/^\\uFEFF/, '').trimStart();
+            if (/^<(!doctype\\s+html|html)/i.test(bas)) { out.oturum = false; out.hata = 'HTML yanıtı (oturum düşmüş olabilir)'; return out; }
+            let j = null;
+            try { j = JSON.parse(bas); } catch (e) { out.hata = 'JSON olmayan yanıt'; return out; }
+            const d = j && j.data && j.data[0];
+            if (!d) { out.hata = temiz((j && (j.error || j.warning || j.message)) || 'detay boş'); return out; }
+            const kisi = x => x ? {vkn: String(x.vkn || x.vknTckn || '').trim(), unvan: String(x.unvan || '').trim()} : {vkn: '', unvan: ''};
+            out.detay = {belgeNumarasi: d.belgeNumarasi, belgeTarihi: d.belgeTarihi, toplam: d.toplam, stopaj: d.stopaj, kdv: d.kdv || {},
+                         vergi: d.vergi || {}, matrah: d.matrah || {}, tevkifat: d.tevkifat || {}, paraBirimi: d.paraBirimi, kur: d.kur,
+                         musteri: kisi(d.musteri), tedarikci: kisi(d.tedarikci),
+                         satirlar: (d.satirlar || []).map(x => ({aciklama: String(x.aciklama || '').slice(0, 200), tutar: x.tutar, kdvOran: x.kdvOran,
+                                                                 kdvTutar: x.kdvTutar, tevkifatTutar: x.tevkifatTutar, tevkifatOran: x.tevkifatOran}))};
+        } catch (e) {
+            out.hata = temiz(e && e.name === 'AbortError' ? 'Luca 90 sn içinde yanıt vermedi' : 'istek yapılamadı: ' + (e && e.name ? e.name : 'hata'));
+        }
+        return out;
+    }""", [belge, tur, str(sirket_id), str(donem_id)])
+    if r.get("degisti"):
+        raise LucaHatasi("Luca'da açık ekran/firma/dönem değişmiş; e-SMM detay sorgusu durduruldu.")
+    if not r.get("oturum", True):
+        raise LucaHatasi("Luca e-SMM detay isteğine HTML yanıt verdi (Luca oturumu düşmüş olabilir).")
+    return r.get("detay"), str(r.get("hata") or "")[:160]
 
 
 def utts_excel(ctx, pg, kayitlar):

@@ -33,7 +33,7 @@ SITE_PAKETLERI = ["playwright", "greenlet", "openpyxl", "et_xmlfile", "pypdf", "
 LIB_HARIC = {"site-packages", "test", "idlelib", "turtledemo", "ensurepip", "__pycache__"}
 
 BAT = """@echo off
-rem Beyanname On Hazirlik - tasinabilir paket. Bu dosyaya cift tiklayin (masaustune kisayolunu da olusturabilirsiniz).
+rem Beyanname On Hazirlik - tasinabilir paket. Bu dosyaya cift tiklayin (ilk acilista masaustune kisayol konur).
 start "" "%~dp0calisma\\python\\pythonw.exe" -X utf8 "%~dp0calisma\\program\\baslat.pyw"
 """
 
@@ -49,7 +49,9 @@ KURULUM
      C:\\Beyanname On Hazirlik; "Program Files" olmasın — program kendini güncelleyebilmelidir).
      Zip içinden çalıştırmayın; önce klasörü çıkarın.
   2. Klasördeki "Beyanname On Hazirlik.bat" dosyasına çift tıklayın.
-     İsterseniz dosyaya sağ tıklayıp "Gönder > Masaüstü (kısayol oluştur)" ile masaüstüne kısayol koyun.
+     İlk açılışta masaüstüne program ikonlu "Beyanname Ön Hazırlık" kısayolu kendiliğinden konur; sonra oradan açın.
+     Kısayolu silerseniz yeniden konmaz (Ayarlar > "Masaüstü kısayolu oluştur" ile geri gelir). Klasörü taşırsanız bir kez
+     yeni yerdeki .bat'tan açın; kısayol yeni yere çevrilir.
 
 İLK AÇILIŞ
   Program boş gelir; içinde hiçbir ofisin verisi yoktur. Sırayla:
@@ -77,7 +79,7 @@ BİLMENİZ GEREKENLER
   - Ayarlar, giriş bilgileri ve günlük bu bilgisayarda %LOCALAPPDATA%\\KdvOnHazirlik klasöründe tutulur; başka bilgisayara
     taşınmaz (her bilgisayarda bir kez giriş yapılır). Bu bilgiler hiçbir yere gönderilmez.
   - Program açılmazsa: %LOCALAPPDATA%\\KdvOnHazirlik\\baslatma_hatasi.txt dosyasına bakın.
-  - Kaldırma: paket klasörünü ve %LOCALAPPDATA%\\KdvOnHazirlik klasörünü silin.
+  - Kaldırma: paket klasörünü, masaüstündeki kısayolu ve %LOCALAPPDATA%\\KdvOnHazirlik klasörünü silin.
 """
 
 # pakete girecek program dosyalarında bulunmaması gereken ofise özel izler (yanlışlıkla veri sızmasın diye son denetim)

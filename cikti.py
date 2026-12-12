@@ -36,7 +36,9 @@ SAYFA_ADI = {"Luca UTTS Akaryakıt Giderleri": "Luca UTTS", "KDV 2 Ödeme Sorgul
              "Gelen Karşıt İnceleme Tutanakları": "Karşıt İnceleme", "E-Tebligatlar": "E-Tebligat",
              "Luca Defteri Kebir": "Luca Kebir (dönem)", "Luca Mizan (seçilen ay)": "Luca Mizan (ay)",
              "Luca Mizan (01.01 - ay sonu)": "Luca Mizan (yıl)", "Luca Akıllı Entegrasyon Alış Belgeleri": "Luca Akıllı Ent. Alış",
-             "Luca Akıllı Entegrasyon Satış Belgeleri": "Luca Akıllı Ent. Satış", "Luca Bordro Dökümü": "Luca Bordro"}
+             "Luca Akıllı Entegrasyon Satış Belgeleri": "Luca Akıllı Ent. Satış", "Luca Bordro Dökümü": "Luca Bordro",
+             "Luca e-SMM Alış (serbest meslek makbuzları)": "Luca e-SMM Alış",
+             "Luca e-SMM Satış (serbest meslek makbuzları)": "Luca e-SMM Satış"}
 AD_SINIRI = 150          # uzantı ve sürüm eki dahil dosya adı
 YOL_SINIRI = 240         # tam yol
 
@@ -528,7 +530,7 @@ def _xlsx_hucre_ozeti(bayt):
 
 
 def luca_kaydet(firma, klasor, yil, ay, tur, bayt, bas, bit, gunluk=print):
-    """tur: 'kebir' | 'mizan' | 'hesap_plani' | 'utts' | 'bordro'; bas/bit: raporun tarih aralığı (date). Döner: (yol, 'yeni'|'ayni'|'yeni_ad').
+    """tur: 'kebir' | 'mizan' | 'hesap_plani' | 'utts' | 'esmm_alis' | 'esmm_satis' | 'bordro'; bas/bit: raporun tarih aralığı (date). Döner: (yol, 'yeni'|'ayni'|'yeni_ad').
     Aynı aralığın daha önce (başka gün de olsa) indirilmiş AYNI içerikli dosyası varsa yeniden yazılmaz; hiçbir dosyanın üzerine yazılmaz."""
     if tur == "kebir":
         hedef = donem_klasoru(klasor, yil, ay, "01_Kaynaklar", "Kebirler", gunluk=gunluk)
@@ -542,6 +544,9 @@ def luca_kaydet(firma, klasor, yil, ay, tur, bayt, bas, bit, gunluk=print):
     elif tur == "utts":                         # Luca UTTS ekranının ayrıntılı Excel'i (kullanıcı kararı 19.11.2026)
         hedef = donem_klasoru(klasor, yil, ay, "01_Kaynaklar", LUCA_KLASORU, gunluk=gunluk)
         on_ek = temiz_ad(f"{firma} Luca UTTS Akaryakit {bas:%Y-%m-%d}_{bit:%Y-%m-%d}")
+    elif tur in ("esmm_alis", "esmm_satis"):    # Luca GİB e-SMM listesi + tutarlar (kullanıcı kararı 12.12.2026)
+        hedef = donem_klasoru(klasor, yil, ay, "01_Kaynaklar", LUCA_KLASORU, gunluk=gunluk)
+        on_ek = temiz_ad(f"{firma} Luca e-SMM {'Alis' if tur == 'esmm_alis' else 'Satis'} {bas:%Y-%m-%d}_{bit:%Y-%m-%d}")
     elif tur == "bordro":                       # kdv-genel kural 9: MUHSGK işleri <Firma>\Beyannameler\MUHSGK\<YYYY-AA>\
         hedef = firma_klasoru(klasor) / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}"
         if not hedef.is_dir():

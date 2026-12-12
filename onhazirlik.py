@@ -73,7 +73,8 @@ GRUPLAR = [
     ("Satış kanalları", ["okc", "pos", "todeb"]),
     ("İthalat ve araç", ["ithalat", "arac", "arac_gecmis", "arac_alim"]),
     ("GİB yazışmaları", ["bildirim", "karsit", "etebligat"]),
-    ("Luca", ["luca_kebir", "luca_mizan_ay", "luca_mizan_yil", "luca_hesap_plani", "luca_ae_alis", "luca_ae_satis", "luca_bordro", "luca_utts"]),
+    ("Luca", ["luca_kebir", "luca_mizan_ay", "luca_mizan_yil", "luca_hesap_plani", "luca_ae_alis", "luca_ae_satis", "luca_esmm_alis", "luca_esmm_satis",
+              "luca_bordro", "luca_utts"]),
     ("Mihsap", ["mihsap_satis", "mihsap_alis", "mihsap_ent"]),
 ]
 SOL_GRUPLAR = (0, 1, 3, 4)                    # dar ekranda iki sütun — sol: 15 sorgu; sağ (ödemeler, GİB yazışmaları, Luca): 15 sorgu
@@ -92,12 +93,14 @@ KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661":
            "luca_kebir": "Defteri Kebir", "luca_mizan_ay": "Mizan (seçilen ay)", "luca_mizan_yil": "Mizan (01.01 – ay sonu)",
            "luca_hesap_plani": "Hesap planı",
            "luca_ae_alis": "Akıllı Ent. alış belgeleri", "luca_ae_satis": "Akıllı Ent. satış belgeleri", "luca_bordro": "Bordro dökümü",
-           "luca_utts": "UTTS akaryakıt (GİB'den getir)",
+           "luca_utts": "UTTS akaryakıt (GİB'den getir)", "luca_esmm_alis": "e-SMM alış makbuzları (GİB'den getir)",
+           "luca_esmm_satis": "e-SMM satış makbuzları (GİB'den getir)",
            "mihsap_satis": "Z raporları / satış belgeleri", "mihsap_alis": "Alış fişleri (kâğıt)", "mihsap_ent": "Entegratör red / iptal"}
 # KDV işinde gerekmeyen sorgular (kullanıcı kararı 10.12.2026): varsayılanda işaretsiz; bordro/6661/alındı MUHSGK'da istenir
-KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat")
+# luca_esmm_satis: e-SMM satışı her firmada olmaz, varsayılanda işaretsiz; alış her firmada çalışır (kullanıcı kararı 12.12.2026)
+KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat", "luca_esmm_satis")
 HAZIR = [("KDV (varsayılan)", [k for k, _ in SORGULAR if k not in KDV_DISI]),
-         ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir") if k in dict(SORGULAR)]),
+         ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir", "luca_esmm_alis") if k in dict(SORGULAR)]),
          ("Tümü", [k for k, _ in SORGULAR]), ("Yalnız faturalar", GRUPLAR[1][1]),
          ("Beyanname + ödemeler", GRUPLAR[0][1] + GRUPLAR[2][1]), ("Yalnız GİB yazışmaları", GRUPLAR[5][1]),
          ("Yalnız Luca", GRUPLAR[6][1]), ("Luca hariç", [k for k, _ in SORGULAR if k not in LUCA_SORGULARI]), ("Hiçbiri", [])]
@@ -305,7 +308,8 @@ def dugme(ust, metin, komut, ana=False, kucuk=False, zemin=None):
 
 # ================================================================ klasör eşleme penceresi
 SECIM_ANAHTARI = "indirilecekler"
-SECIM_SURUMU = 2              # 2: KDV dışı sorgular (KDV_DISI) varsayılanda ve eski kayıtlarda işaretsiz (11.12.2026)
+SECIM_SURUMU = 3              # 2: KDV dışı sorgular (KDV_DISI) varsayılanda ve eski kayıtlarda işaretsiz (11.12.2026)
+                              # 3: luca_esmm_satis eski kayıtlarda da işaretsiz (12.12.2026)
 
 
 def secim_kaydi_oku(ayarlar):
@@ -316,9 +320,12 @@ def secim_kaydi_oku(ayarlar):
         return None
     gecerli = {a for a, _ in SORGULAR}
     secili = [a for a in k["secili"] if a in gecerli]
-    goc = not isinstance(k.get("surum"), int) or k["surum"] < SECIM_SURUMU
-    if goc:
+    surum = k["surum"] if isinstance(k.get("surum"), int) else 0
+    goc = surum < SECIM_SURUMU
+    if surum < 2:
         secili = [a for a in secili if a not in KDV_DISI]
+    elif surum < 3:                                 # yalnız yeni eklenen; kullanıcının bordro vb. seçimine dokunulmaz
+        secili = [a for a in secili if a != "luca_esmm_satis"]
     return {"secili": secili, "bilinen": [a for a in k["bilinen"] if a in gecerli],
             "earsiv_gib": bool(k.get("earsiv_gib", True)), "pdf": bool(k.get("pdf", False)), "tarih": str(k.get("tarih") or "")[:10],
             "goc": goc}
@@ -1781,6 +1788,20 @@ class Uygulama:
         self.luca_nokta.pack(side="right", padx=(0, 6))
         self.luca_nokta_no = self.luca_nokta.create_oval(1, 1, 11, 11, fill="#9aa3af", outline="")
 
+    def _kisayol_olustur(self):
+        """Ayarlar > Masaüstü kısayolu oluştur: kullanıcı sildiyse de yeniden kurar (12.12.2026)."""
+        try:
+            import kisayol
+        except Exception as e:
+            messagebox.showerror(PROGRAM_ADI, f"Kısayol modülü yüklenemedi: {e}", parent=self.kok)
+            return
+
+        def bitti(ok):                              # iş parçacığından: Tk'ye doğrudan değil olay kuyruğuyla
+            self.olaylar.put(("log", "Masaüstüne program kısayolu kondu." if ok else
+                              f"Masaüstü kısayolu oluşturulamadı. Ayrıntı: {kisayol.GUNLUK}"))
+        self._yaz("Masaüstü kısayolu oluşturuluyor…")
+        kisayol.arka_planda_kur(zorla=True, bitince=bitti)
+
     def _ayar_menusu(self):
         """Üst banttaki 'Ayarlar' düğmesinin menüsü: seyrek değişen ayarlar ve sık açılan yerler."""
         if not hasattr(self, "ayar_menu"):          # tek menü nesnesi: her açılışta içeriği yenilenir (birikmesin)
@@ -1793,6 +1814,7 @@ class Uygulama:
         menu.add_command(label=f"E-Mükellef adresi: {ofis}   —   değiştir…", command=self._adres_degistir)
         menu.add_command(label="E-Mükellef Authenticator anahtarı…", command=self._emk_totp)
         menu.add_command(label="Mihsap giriş bilgileri…", command=self._mihsap_bilgi)
+        menu.add_command(label="Masaüstü kısayolu oluştur", command=self._kisayol_olustur)
         menu.add_command(label="Mihsap Desktop'u bağlantı portuyla aç / yeniden başlat…", command=self._mihsap_md_baslat)
         if not hasattr(self, "mihsap_md_v"):
             self.mihsap_md_v = tk.BooleanVar()
@@ -2554,7 +2576,7 @@ class Uygulama:
             self.kok.after(1000, self._saniye)
 
     def _bekci_bak(self):
-        """Takılma bekçisi (11.12.2026; Cleonorm'da Playwright çağrısı 21 dk günlüksüz takıldı, başka iş parçacığından kesilemiyor).
+        """Takılma bekçisi (11.12.2026; bir firmada Playwright çağrısı 21 dk günlüksüz takıldı, başka iş parçacığından kesilemiyor).
         Dakikada bir: sorgu koşusu sürüyor, Luca işi / Luca'ya yazma / GİB aktarma / giriş penceresi / soru penceresi YOKKEN günlüğe
         'bekci_dk' (ayar; varsayılan 25, 0 = kapalı) dakikadır yazılmadıysa komutu 'takıldı' diye kapatır ve programı yardımcı süreçle
         (komut.py bekci-yeniden) zorla kapatıp yeniden açtırır. Takılan komut otomatik yeniden çalıştırılmaz."""
@@ -2584,10 +2606,10 @@ class Uygulama:
         try:
             import subprocess
             komut = Path(__file__).with_name("komut.py")
-            py = Path(sys.executable).with_name("python.exe")          # pythonw'da stdout yok; konsollu yorumlayıcı
+            py = Path(sys.executable).with_name("pythonw.exe")         # konsolsuz (12.12.2026: geride komut penceresi kalmasın)
             py = str(py) if py.is_file() else sys.executable
             # ara 'cmd /c start' ile: yardımcı programın alt süreci olmasın (taskkill /T onu da öldürmesin)
-            subprocess.Popen(["cmd", "/c", "start", "", "/min", py, "-X", "utf8", str(komut), "bekci-yeniden",
+            subprocess.Popen(["cmd", "/c", "start", "", py, "-X", "utf8", str(komut), "bekci-yeniden",
                               "--pid", str(os.getpid())], cwd=str(komut.parent), creationflags=0x00000008 | 0x00000200)
         except OSError as e:
             self._yaz(f"HATA: bekçi yardımcısı başlatılamadı: {e}. Programı elle kapatıp açın.")
@@ -2924,7 +2946,8 @@ class Uygulama:
                   "arac": "bugün", "arac_gecmis": "bugün", "arac_alim": str(yil), "bildirim": "son 6 ay",
                   "karsit": "son 6 ay", "etebligat": "son 6 ay", "luca_kebir": f"{yil} yılı", "luca_mizan_ay": bu,
                   "luca_mizan_yil": f"Ocak – {A[ay - 1]}", "luca_hesap_plani": f"{yil} yılı", "luca_ae_alis": bu, "luca_ae_satis": bu, "luca_bordro": bu,
-                  "luca_utts": f"{A[ay - 1]} + {A[ay % 12]} 1–15"}
+                  "luca_utts": f"{A[ay - 1]} + {A[ay % 12]} 1–15", "luca_esmm_alis": f"{A[ay - 1]} + {A[ay % 12]} 1–10",
+                  "luca_esmm_satis": f"{A[ay - 1]} + {A[ay % 12]} 1–10"}
         for a, w in self.kapsam_yazi.items():
             w.configure(text=kapsam.get(a, ""))
         self._firma_goster()
@@ -4397,13 +4420,30 @@ class Uygulama:
 
 def main(kilit=None, acilis_bilgisi="", acilis_uyarisi=""):
     """kilit: başlatıcının (baslat.pyw) aldığı tek kopya kilidi; verilmezse burada alınır (geliştirme bilgisayarı)."""
+    try:                                            # ikon + görev çubuğu kimliği (ilk pencereden önce; 12.12.2026)
+        import kisayol
+        kisayol.kimlik_ayarla()
+        ikon = kisayol.ikon_yolu()
+    except Exception:
+        kisayol = ikon = None
     if kilit is None:
         kilit = tek_kopya_kilidi()
         if kilit is None:
-            tk.Tk().withdraw()
+            k_ = tk.Tk()
+            k_.withdraw()
+            if ikon:
+                try:
+                    k_.iconbitmap(default=str(ikon))
+                except tk.TclError:
+                    pass
             messagebox.showinfo(PROGRAM_ADI, "Program zaten açık.")
             return
     kok = tk.Tk()
+    if ikon:
+        try:
+            kok.iconbitmap(default=str(ikon))      # tüm pencereler (Toplevel dahil)
+        except tk.TclError:
+            pass
     try:
         ttk.Style().theme_use("vista")
     except tk.TclError:
@@ -4427,6 +4467,8 @@ def main(kilit=None, acilis_bilgisi="", acilis_uyarisi=""):
     emukellef.adres_ayarla(adres)
     Uygulama(kok, acilis_bilgisi=acilis_bilgisi)
     guncelle.onayla()                               # program açıldı: güncelleme (varsa) kalıcı
+    if kisayol is not None:                         # masaüstü kısayolu (ilk kurulumda; ayrı süreçte, hatası programı etkilemez)
+        kok.after(2000, kisayol.arka_planda_kur)
     if acilis_uyarisi:
         kok.after(800, lambda: messagebox.showwarning(PROGRAM_ADI, acilis_uyarisi, parent=kok))
     kok.mainloop()
