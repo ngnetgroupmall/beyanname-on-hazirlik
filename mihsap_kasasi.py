@@ -9,8 +9,9 @@ import os
 from pathlib import Path
 
 import giris_kasasi
+import sistem
 
-DOSYA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "mihsap_giris.json"
+DOSYA = sistem.veri_klasoru() / "mihsap_giris.json"
 
 
 def oku():

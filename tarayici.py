@@ -41,8 +41,9 @@ import mihsap_masaustu
 import ozet
 import takip
 import totp_kasasi
+import sistem
 
-PROFIL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "chrome-profil"
+PROFIL = sistem.veri_klasoru() / "chrome-profil"
 LUCA_KIMLIK = PROFIL.parent / "luca_hesap_kimlik.json"  # hesap -> Luca müşteri no (gizli değil; iki hesap karışmasın diye)
 
 # Fatura sorguları: anahtar -> (yön, tür)
@@ -54,6 +55,7 @@ SORGULAR = [
     ("beyan", "Önceki dönem KDV1/KDV2 beyanname ve tahakkuk"),
     ("muhsgk", "MUHSGK beyanname ve tahakkuk"),
     ("sgk6661", emukellef.SGK6661),
+    ("sgk_giris_cikis", emukellef.GIRIS_CIKIS),
     ("efatura_gelen", "Gelen E-Faturalar"),
     ("efatura_giden", "Giden E-Faturalar"),
     ("earsiv", "Gelen E-Arşiv Faturalar"),
@@ -87,15 +89,10 @@ GIB_GUNCELLENEN = set(FATURA_SORGULARI) | {"adina", "etebligat"}
 
 def chrome_yolu():
     """Kurulu Google Chrome'un yolu (Playwright'ın 'chrome' kanalının baktığı yerler); bulunamazsa None."""
-    for ortam in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
-        kok = os.environ.get(ortam)
-        if kok:
-            yol = Path(kok) / "Google" / "Chrome" / "Application" / "chrome.exe"
-            try:
-                if yol.is_file():
-                    return yol
-            except OSError:
-                continue
+    try:
+        return sistem.chrome_yolu()
+    except OSError:
+        return None
     return None
 
 
@@ -182,7 +179,7 @@ def bos_engel():
 MIHSAP_OTO = {"dur": None}      # kayıtlı Mihsap bilgisi kabul edilmediyse neden: bilgiler yeniden kaydedilene kadar denenmez
 
 
-BIRIM = {"beyan": "belge", "muhsgk": "belge", "sgk6661": "aylık kayıt", "efatura_gelen": "fatura", "efatura_giden": "fatura", "earsiv": "fatura",
+BIRIM = {"beyan": "belge", "muhsgk": "belge", "sgk6661": "aylık kayıt", "sgk_giris_cikis": "bildirge", "efatura_gelen": "fatura", "efatura_giden": "fatura", "earsiv": "fatura",
          "earsiv_giden": "fatura", "adina": "kayıt", "iptal_itiraz": "talep", "kdv2": "ödeme", "s109": "ödeme", "alindi": "ödeme",
          "tahsilat": "satır", "borc": "borç satırı", "okc": "bildirim", "pos": "satır", "todeb": "satır", "ithalat": "kayıt",
          "arac": "araç", "arac_gecmis": "araç", "arac_alim": "kayıt", "bildirim": "bildirim",
@@ -194,6 +191,8 @@ def kisa_sonuc(anahtar, s):
     d = s["durum"]
     if d != "veri":
         return {"kayit_yok": "kayıt yok", "hata": "hata", "calistirilmadi": "çalıştırılmadı"}.get(d, d)
+    if anahtar == "sgk_giris_cikis" and isinstance(s.get("toplam"), int):         # satırlar ay/şube özeti; toplam = bildirge sayısı
+        return f"{s['toplam']} bildirge"
     if anahtar in ("pos", "todeb") and isinstance(s.get("toplam"), (int, float)):
         return f"{s['toplam']:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     n = len(s.get("satirlar") or [])
@@ -447,7 +446,7 @@ class Isci:
                             self.iptal_istendi.clear()
                         self._olay("calisiyor", True)
                     try:
-                        if iptalli and gorev in ("baslat", "tekrar", "verilen_beyanname", "kdv_kar_raporu", "rapor_kaydet", "emk_aktar",
+                        if iptalli and gorev in ("baslat", "tekrar", "verilen_beyanname", "giris_cikis_toplu", "kdv_kar_raporu", "rapor_kaydet", "emk_aktar",
                                                  "firma_bilgi"):
                             self._log("İşlem başlamadan durduruldu.")
                         else:
@@ -485,21 +484,23 @@ class Isci:
         ssoGiris 500 veriyor; tarayıcı kimliği değiştirilmeden Luca'yı kullanıcıya pencere göstermeden açmanın yolu bu."""
         self.profil.mkdir(parents=True, exist_ok=True)
         ekran_disi = ekran_disi or (self.ekran_disi_tercih and not gorunur)     # Luca gizli tarayıcıda açılmıyor
+        if not sistem.WINDOWS and not gorunur:
+            ekran_disi = True                       # Linux sunucu: Xvfb'de gerçek pencere (gizli tarayıcıyı Cloudflare reddediyor)
         try:
             if ekran_disi and not gorunur:
                 self._on_kaydet()                   # Chrome açılırken öne geçer: odak sonra bu pencereye geri verilir
                 sol, ust = _ekran_disi_konum()
                 ctx = self.p.chromium.launch_persistent_context(
                     str(self.profil), channel="chrome", headless=False, viewport={"width": 1280, "height": 900},
-                    accept_downloads=False, args=[f"--window-position={sol},{ust}", "--window-size=1280,900"])
+                    accept_downloads=False, args=[f"--window-position={sol},{ust}", "--window-size=1280,900"], **sistem.chrome_ek())
             elif gorunur:
                 ctx = self.p.chromium.launch_persistent_context(
                     str(self.profil), channel="chrome", headless=False, no_viewport=True,
-                    accept_downloads=False, args=["--start-maximized"])
+                    accept_downloads=False, args=["--start-maximized"], **sistem.chrome_ek())
             else:
                 ctx = self.p.chromium.launch_persistent_context(
                     str(self.profil), channel="chrome", headless=True, viewport={"width": 1280, "height": 900},
-                    accept_downloads=False)
+                    accept_downloads=False, **sistem.chrome_ek())
         except Exception as e:
             if chrome_yolu() is None:               # başka bilgisayarda en olası neden: Chrome kurulu değil
                 raise RuntimeError("Google Chrome bu bilgisayarda kurulu değil (ya da bulunamadı). Chrome'u kurup programı yeniden açın.")
@@ -1515,7 +1516,7 @@ class Isci:
                 return None
             try:
                 if durum["pdf_tarayici"] is None:
-                    t = self.p.chromium.launch(channel="chrome", headless=True)
+                    t = self.p.chromium.launch(channel="chrome", headless=True, **sistem.chrome_ek())
                     durum["pdf_tarayici"] = t
                     c = t.new_context(offline=True)
                     c.route("**/*", lambda r: r.abort())       # faturadaki şablon dışarıya hiçbir istek yapamaz
@@ -1760,6 +1761,8 @@ class Isci:
             return emukellef.kdv2_odeme(ctx, mid, ay, yil)
         if anahtar == "sgk6661":
             return emukellef.asgari_destek(ctx, mid, ay, yil, iptal=iptal)
+        if anahtar == "sgk_giris_cikis":
+            return self._giris_cikis_tek(f, ay, yil, dosyalar)
         if anahtar == "s109":
             return emukellef.sorumlu_109(ctx, mid, ay, yil)
         if anahtar == "okc":
@@ -1955,6 +1958,158 @@ class Isci:
         fv = re.sub(r"\D", "", str(f.get("vkn") or ""))
         return [b for b in belgeler if fv and b.get("vkn") and len(str(b["vkn"])) == len(fv) and str(b["vkn"]) != fv]
 
+    # ------------------------------------------------------------ SGK işe giriş / işten çıkış bildirgeleri (kullanıcı isteği 17.12.2026)
+    def _giris_cikis_kaydet(self, f, kayitlar, dosyalar=None):
+        """Bir firmanın bildirgeleri: VKN denetimi, eksik PDF'leri indir, ay başına Excel. Kişi verisi günlüğe yazılmaz (yalnız adet).
+        Döner: {yeni, ayni, indirilemedi, yabanci, excel: [(yol, durum)]}"""
+        say = {"yeni": 0, "ayni": 0, "indirilemedi": 0, "yabanci": 0, "excel": []}
+        fv = re.sub(r"\D", "", str(f.get("vkn") or ""))
+        temiz = []
+        for k in kayitlar:                          # başka mükellefin bildirgesi firma klasörüne yazılmaz
+            if fv and k["vkn"] and len(k["vkn"]) == len(fv) and k["vkn"] != fv:
+                say["yabanci"] += 1
+            else:
+                temiz.append(k)
+        aylar = {}
+        for k in temiz:
+            aylar.setdefault((int(k["tarih"][6:]), int(k["tarih"][3:5])), []).append(k)
+        for (y, a), ks in sorted(aylar.items()):
+            hedef = cikti.giris_cikis_klasoru(f["klasor"], y, a, gunluk=self._log)
+            adlar = {}
+            for k in ks:
+                if self._iptal_mi():
+                    raise luca.Iptal("İptal edildi.")
+                var = cikti.giris_cikis_mevcut(hedef, k["id"])
+                if var is None:
+                    try:
+                        bayt = emukellef.giris_cikis_pdf(self.ctx, k)
+                        var, durum = cikti.giris_cikis_pdf_kaydet(f["ad"], f["klasor"], k, bayt, gunluk=self._log)
+                        say["ayni" if durum == "ayni" else "yeni"] += 1
+                    except emukellef.OturumYok:
+                        raise
+                    except Exception:
+                        say["indirilemedi"] += 1
+                        continue
+                else:
+                    say["ayni"] += 1
+                adlar[k["id"]] = var.name
+                if dosyalar is not None:
+                    dosyalar.append(var)
+            bayt = cikti.giris_cikis_excel(f["ad"], f.get("vkn", ""), y, a, ks, adlar)
+            yol, durum = cikti.giris_cikis_excel_kaydet(f["ad"], f["klasor"], y, a, bayt, gunluk=self._log)
+            say["excel"].append((yol, durum))
+            if dosyalar is not None:
+                dosyalar.append(yol)
+        return say
+
+    def _giris_cikis_tek(self, f, ay, yil, dosyalar):
+        """Sorgu 'sgk_giris_cikis': önceki ay + dönem ayının bildirgeleri (PDF + aylık Excel). Sonuçta kişi verisi yok."""
+        sorgu, kolon = emukellef.GIRIS_CIKIS, emukellef.GIRIS_CIKIS_KOLON
+        aylar = emukellef.giris_cikis_aylari(ay, yil)
+        kapsam = " – ".join(f"{cikti.AYLAR[a - 1]} {y}" for a, y in aylar) + " (giriş/ayrılış tarihine göre)"
+        try:
+            kayitlar, hatalar = [], []
+            for a, y in aylar:
+                k, h = emukellef.ise_giris_cikis_liste(self.ctx, [f["emukellef_id"]], a, y, iptal=self._iptal_mi)
+                kayitlar += k
+                hatalar += h
+            say = self._giris_cikis_kaydet(f, kayitlar, dosyalar)
+        except (emukellef.OturumYok, luca.Iptal):
+            raise
+        except Exception as e:
+            return emukellef._sonuc(sorgu, kapsam, "hata", str(e).splitlines()[0][:300] if str(e) else type(e).__name__, kolon)
+        ozet_ = emukellef.giris_cikis_ozeti(kayitlar)
+        bu = [k for k in kayitlar if k["tarih"][3:] == f"{ay:02d}.{yil}"]
+        son_islem = max((k["islem_tarihi"][6:] + k["islem_tarihi"][3:5] + k["islem_tarihi"][:2] for k in kayitlar
+                         if re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", k["islem_tarihi"])), default="")
+        mesaj = (f"{cikti.AYLAR[ay - 1]} {yil}: {sum(k['tur'] == 'İşe Giriş' for k in bu)} işe giriş, "
+                 f"{sum(k['tur'] == 'İşten Çıkış' for k in bu)} işten çıkış; önceki ayla birlikte {len(kayitlar)} bildirge. "
+                 f"PDF: {say['yeni']} yeni, {say['ayni']} zaten vardı.")
+        if son_islem:
+            mesaj += f" Listedeki en son işlem tarihi {son_islem[6:]}.{son_islem[4:6]}.{son_islem[:4]} (E-Mükellef SGK'yı haftada bir sorgular)."
+        mesaj += " Bordro karşılaştırması: scripts\\muhsgk_giris_cikis_kontrol.py."
+        sorun = []
+        if say["indirilemedi"]:
+            sorun.append(f"{say['indirilemedi']} bildirgenin PDF'i indirilemedi (Excel'de 'İNDİRİLEMEDİ')")
+        if say["yabanci"]:
+            sorun.append(f"{say['yabanci']} bildirge başka VKN'li olduğu için KAYDEDİLMEDİ")
+        if hatalar:
+            sorun.append(f"{len(hatalar)} liste satırı tanınmadı ({'; '.join(hatalar[:3])})")
+        if sorun:
+            return emukellef._sonuc(sorgu, kapsam, "hata", "UYARI: " + "; ".join(sorun) + ". " + mesaj, kolon, ozet_, len(kayitlar))
+        if not kayitlar:
+            return emukellef._sonuc(sorgu, kapsam, "kayit_yok", "E-Mükellef'in işe giriş/çıkış listesinde bu aylar için bildirge yok.", kolon)
+        return emukellef._sonuc(sorgu, kapsam, "veri", mesaj, kolon, ozet_, len(kayitlar))
+
+    def _g_giris_cikis_toplu(self, firmalar, ay, yil):
+        """Toplu: verilen mükelleflerin (programdaki tüm mükellefler) dönem ayı bildirgeleri tek liste isteğiyle alınır, firmalara
+        dağıtılır. Klasörü tanımlı firmalara PDF + Excel; tüm mükelleflerin listesi _Genel altındaki toplu Excel'e.
+        firmalar: [{id, ad, klasor|None, vkn, unvan}]. Sonuç ("giris_cikis_bitti", {...})."""
+        donem = f"{cikti.AYLAR[ay - 1]} {yil}"
+        bilgi = {"donem": donem, "durum": "hata", "mesaj": "", "firmalar": [], "klasorsuz": [], "toplu_excel": None, "bildirge": 0}
+        self._log(f"===== SGK işe giriş / işten çıkış — {donem}: {len(firmalar)} mükellef (toplu) =====")
+        try:
+            if not self._acik_mi():
+                self._tarayici_baslat(False)
+                self._log("Tarayıcı arka planda açıldı.")
+            self.oturum = emukellef.oturum_var_mi(self.ctx)
+            self._durum_bildir()
+            if not self.oturum:
+                raise RuntimeError(emukellef.son_engel or "E-Mükellef'e giriş yapılmamış.")
+            kayitlar, hatalar = emukellef.ise_giris_cikis_liste(self.ctx, [x["id"] for x in firmalar], ay, yil, iptal=self._iptal_mi)
+            bilgi["bildirge"] = len(kayitlar)
+            self._log(f"Liste alındı: {len(kayitlar)} bildirge, {len({k['mid'] for k in kayitlar})} mükellef.")
+            fb = {x["id"]: x for x in firmalar}
+            gruplar = {}
+            for k in kayitlar:
+                gruplar.setdefault(k["mid"], []).append(k)
+            sorunlu = []
+            for mid, ks in gruplar.items():
+                f = fb[mid]
+                ad = f.get("ad") or f.get("unvan") or str(mid)
+                satir = {"ad": ad, "giris": sum(k["tur"] == "İşe Giriş" for k in ks), "cikis": sum(k["tur"] == "İşten Çıkış" for k in ks)}
+                klasor_var = False
+                if f.get("klasor"):
+                    try:
+                        cikti.firma_klasoru(f["klasor"])
+                        klasor_var = True
+                    except Exception:
+                        pass
+                if not klasor_var:
+                    bilgi["klasorsuz"].append(f"{ad} ({len(ks)})")
+                    continue
+                say = self._giris_cikis_kaydet(f, ks)
+                satir.update({k: say[k] for k in ("yeni", "ayni", "indirilemedi", "yabanci")})
+                bilgi["firmalar"].append(satir)
+                if say["indirilemedi"] or say["yabanci"]:
+                    sorunlu.append(ad)
+                self._log(f"    {ad}: {satir['giris']} giriş, {satir['cikis']} çıkış — PDF {say['yeni']} yeni, {say['ayni']} vardı"
+                          + (f", {say['indirilemedi']} İNDİRİLEMEDİ" if say["indirilemedi"] else "")
+                          + (f", {say['yabanci']} başka VKN (kaydedilmedi)" if say["yabanci"] else ""))
+            if kayitlar:
+                yol, durum = cikti.giris_cikis_toplu_excel_kaydet(
+                    yil, ay, kayitlar, {x["id"]: (x.get("ad") or x.get("unvan"), x.get("klasor")) for x in firmalar}, gunluk=self._log)
+                bilgi["toplu_excel"] = str(yol)
+                self._log(f"Toplu liste: {yol} ({'aynısı vardı' if durum == 'ayni' else 'kaydedildi'})")
+            mesaj = (f"{len(kayitlar)} bildirge, {len(gruplar)} mükellef; {len(bilgi['firmalar'])} firmanın klasörüne kaydedildi"
+                     + (f", {len(bilgi['klasorsuz'])} mükellefin klasörü tanımsız (yalnız toplu Excel'de)" if bilgi["klasorsuz"] else "") + ".")
+            if hatalar:
+                mesaj += f" {len(hatalar)} liste satırı tanınmadı ({'; '.join(hatalar[:3])})."
+            if sorunlu:
+                mesaj += f" Sorunlu firmalar: {', '.join(sorunlu[:10])}."
+            bilgi.update(durum="hata" if (hatalar or sorunlu) else ("veri" if kayitlar else "kayit_yok"),
+                         mesaj=mesaj if kayitlar else f"{donem} için E-Mükellef listesinde bildirge yok.")
+        except emukellef.OturumYok as e:
+            self.oturum = False
+            self._durum_bildir()
+            bilgi["mesaj"] = str(e)
+        except (Iptal, luca.Iptal):
+            bilgi["mesaj"] = "İptal edildi; kaydedilenler klasörlerde kaldı."
+        except Exception as e:
+            bilgi["mesaj"] = (str(e).splitlines()[0] if str(e) else type(e).__name__)[:400]
+        self._log(("İşe giriş/çıkış (toplu): " if bilgi["durum"] != "hata" else "HATA: işe giriş/çıkış (toplu): ") + bilgi["mesaj"])
+        self._olay("giris_cikis_bitti", bilgi)
+
     def _g_verilen_beyanname(self, firma, ay, yil):
         """'Verilen beyannameyi indir' düğmesi: seçilen dönemin VERİLMİŞ KDV1/KDV2/MUHSGK beyanname + tahakkuklarını indirir.
         Başka sorgu çalıştırmaz; sonuç dosyası / Kontrol Özeti yazmaz. Sonuç ("beyanname_bitti", {...}) olayıyla arayüze gider."""
@@ -2147,7 +2302,7 @@ class Isci:
                     except Exception:
                         return False
             else:
-                tarayici = self.p.chromium.launch(channel="chrome", headless=True)
+                tarayici = self.p.chromium.launch(channel="chrome", headless=True, **sistem.chrome_ek())
                 try:
                     sayfa = tarayici.new_page()
                     sayfa.set_content(kdv_kar.html(rapor, ayar.logo_oku()), wait_until="load")

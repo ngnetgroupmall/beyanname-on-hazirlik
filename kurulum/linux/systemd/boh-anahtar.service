@@ -1,0 +1,18 @@
+# SISTEM servisi (root kurar: /etc/systemd/system/). Sifre kasasinin ana anahtarini acilista bellege (tmpfs) cozer.
+# Anahtar /etc/credstore.encrypted/boh-kasa dosyasinda, systemd-creds ile bu sunucuya bagli sifreli durur.
+[Unit]
+Description=Beyanname On Hazirlik - sifre kasasi anahtari (/run/boh/kasa.key)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=claude
+RuntimeDirectory=boh
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+LoadCredentialEncrypted=boh-kasa
+UMask=0077
+ExecStart=/bin/sh -c 'cp "$${CREDENTIALS_DIRECTORY}/boh-kasa" /run/boh/kasa.key && chmod 600 /run/boh/kasa.key'
+
+[Install]
+WantedBy=multi-user.target

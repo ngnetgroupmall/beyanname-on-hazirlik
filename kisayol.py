@@ -18,11 +18,14 @@ import subprocess
 import sys
 import threading
 import time
-from ctypes import wintypes
 from pathlib import Path
 
+import sistem
+
+from ctypes import wintypes      # Python 3.12+ Linux'ta da içe aktarılabilir (yalnız tanımlar; çağrılar Windows'ta)
+
 KLASOR = Path(__file__).resolve().parent
-VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+VERI = sistem.veri_klasoru()
 DURUM = VERI / "kisayol.json"
 GUNLUK = VERI / "kisayol_gunluk.txt"
 KIMLIK = "NGNetGroup.BeyannameOnHazirlik"
@@ -62,6 +65,8 @@ def ikon_yolu():
 
 
 def kimlik_ayarla():
+    if not sistem.WINDOWS:
+        return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(KIMLIK))
     except Exception:
@@ -267,7 +272,12 @@ def _kur(zorla, yontem):
 
 
 def arka_planda_kur(zorla=False, bitince=None):
-    """Kısayolu ayrı süreçte kurar (beklemez). bitince(başarılı_mı) verilirse iş parçacığından çağrılır."""
+    """Kısayolu ayrı süreçte kurar (beklemez). bitince(başarılı_mı) verilirse iş parçacığından çağrılır.
+    Linux'ta (sunucu) masaüstü kısayolu yok: hiçbir şey yapılmaz."""
+    if not sistem.WINDOWS:
+        if bitince:
+            bitince(False)
+        return
     def is_():
         ok = False
         for yontem in ("ctypes", "powershell"):

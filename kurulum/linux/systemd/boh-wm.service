@@ -1,0 +1,13 @@
+[Unit]
+Description=Beyanname On Hazirlik - pencere yoneticisi (openbox)
+Requires=boh-xvfb.service
+After=boh-xvfb.service
+
+[Service]
+Environment=DISPLAY=:99 XAUTHORITY=%h/.boh-Xauthority
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/bin/openbox
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

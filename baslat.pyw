@@ -9,6 +9,7 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+import sistem
 
 KLASOR = Path(__file__).resolve().parent
 if str(KLASOR) not in sys.path:
@@ -27,7 +28,7 @@ def _kutu(metin, simge=0x10):
 
 
 def _hata(metin):
-    veri = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+    veri = sistem.veri_klasoru()
     try:
         veri.mkdir(parents=True, exist_ok=True)
         (veri / "baslatma_hatasi.txt").write_text(f"{datetime.now():%d.%m.%Y %H:%M:%S}\n{metin}", encoding="utf-8")

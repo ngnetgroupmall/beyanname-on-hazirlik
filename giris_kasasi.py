@@ -8,15 +8,19 @@ import base64
 import ctypes
 import json
 import os
-from ctypes import wintypes
 from pathlib import Path
 
-DOSYA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "giris.json"
+import sistem
+
+DOSYA = sistem.veri_klasoru() / "giris.json"
 _EK = b"KdvOnHazirlik/E-Mukellef"          # ek entropi: başka bir programın aynı blobu yanlışlıkla açmaması için
 
 
-class _Blob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+if sistem.WINDOWS:
+    from ctypes import wintypes
+
+    class _Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
 
 def _blob(bayt):
@@ -25,6 +29,10 @@ def _blob(bayt):
 
 
 def _dpapi(bayt, sifrele):
+    """Kasa şifrelemesinin tek noktası. Windows: DPAPI. Linux: kasa_linux (AES-256-GCM, systemd kimlik bilgisi)."""
+    if not sistem.WINDOWS:
+        import kasa_linux
+        return kasa_linux.sifrele(bayt, _EK) if sifrele else kasa_linux.coz(bayt, _EK)
     crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
     giris, _t1 = _blob(bayt)
     ek, _t2 = _blob(_EK)
@@ -58,7 +66,7 @@ def oku():
 
 
 def kaydet(kul_adi, sifre):
-    DOSYA.parent.mkdir(parents=True, exist_ok=True)
+    sistem.veri_klasoru_hazirla()
     veri = {"kul_adi": kul_adi, "sifre_dpapi": base64.b64encode(_dpapi(sifre.encode("utf-8"), True)).decode("ascii")}
     gecici = DOSYA.with_name(DOSYA.name + ".tmp")
     gecici.write_text(json.dumps(veri, ensure_ascii=False), encoding="utf-8")

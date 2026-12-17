@@ -27,13 +27,14 @@ from urllib.parse import quote, urlparse, parse_qs
 import cikti
 import emukellef
 import luca
+import sistem
 
 ADRES = "https://app.mihsap.com"
 MIHSAP_HOST = "app.mihsap.com"
 INDIRME_HOSTLARI = {"invoice.mihsap.com"}
 IZINLI_POST = {"/api/mali-musavir/all-faturas", "/api/mali-musavir/mukelleflerWithBilgi", "/api/ui/listeBilgisi"}
 EN_BUYUK_DOSYA = 40 * 1024 * 1024
-VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+VERI = sistem.veri_klasoru()
 
 SORGULAR = [
     ("mihsap_satis", "Mihsap Z Raporları / Satış Belgeleri"),

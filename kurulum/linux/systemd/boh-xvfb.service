@@ -1,0 +1,11 @@
+[Unit]
+Description=Beyanname On Hazirlik - sanal ekran (Xvfb :99)
+
+[Service]
+UMask=0077
+ExecStartPre=/bin/sh -c 'rm -f %h/.boh-Xauthority; xauth -f %h/.boh-Xauthority add :99 . "$$(mcookie)"'
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp -auth %h/.boh-Xauthority
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

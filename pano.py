@@ -144,6 +144,19 @@ def satir_oku(oh, t, ay, yil, kok, kimlik=None):
     return s
 
 
+
+TEKERLEK = ("<MouseWheel>", "<Button-4>", "<Button-5>")     # Windows tekerleği + Linux (X11) yukarı/aşağı düğmeleri
+
+
+def _tekerlek_adim(e, en_az_bir=True):
+    """Tekerlek olayından kaydırma adımı (yukarı negatif). en_az_bir=False: Windows'ta küçük hareket 0 (eski davranış)."""
+    if getattr(e, "num", None) == 4:
+        return -1
+    if getattr(e, "num", None) == 5:
+        return 1
+    d = getattr(e, "delta", 0) or 0
+    return int(-d / 120) or ((-1 if d > 0 else 1) if en_az_bir and d else 0)
+
 class Pano(tk.Frame):
     def __init__(self, ust, uyg, oh):
         self.oh, self.uyg, R = oh, uyg, oh.R
@@ -236,8 +249,8 @@ class Pano(tk.Frame):
         self.tablo_id = self.tuval.create_window(0, 0, window=self.tablo, anchor="nw")
         self.tablo.bind("<Configure>", lambda e: (self.tuval.configure(scrollregion=self.tuval.bbox("all")), self.after_idle(self._hizala)))
         self.tuval.bind("<Configure>", lambda e: self.tuval.itemconfigure(self.tablo_id, width=e.width))
-        self.tuval.bind("<Enter>", lambda e: self.tuval.bind_all("<MouseWheel>", self._tekerlek))
-        self.tuval.bind("<Leave>", lambda e: self.tuval.unbind_all("<MouseWheel>"))
+        self.tuval.bind("<Enter>", lambda e: [self.tuval.bind_all(o, self._tekerlek) for o in TEKERLEK])
+        self.tuval.bind("<Leave>", lambda e: [self.tuval.unbind_all(o) for o in TEKERLEK])
         for n, (_, gen) in enumerate(SUTUNLAR):
             self.tablo.grid_columnconfigure(n, minsize=gen, weight=1 if n == 0 else 0)
         serit = tk.Frame(tk_, bg="#fafbfc", highlightthickness=1, highlightbackground="#eef1f4")
@@ -291,8 +304,8 @@ class Pano(tk.Frame):
         self.cek_ic.bind("<Configure>", lambda e: self._cek_kaydir_guncelle())
         self.cek_tuval.bind("<Configure>", lambda e: (self.cek_tuval.itemconfigure(self.cek_ic_id, width=e.width),
                                                       self._cek_kaydir_guncelle()))
-        self.cek_tuval.bind("<Enter>", lambda e: self.cek_tuval.bind_all("<MouseWheel>", self._cek_tekerlek))
-        self.cek_tuval.bind("<Leave>", lambda e: self.cek_tuval.unbind_all("<MouseWheel>"))
+        self.cek_tuval.bind("<Enter>", lambda e: [self.cek_tuval.bind_all(o, self._cek_tekerlek) for o in TEKERLEK])
+        self.cek_tuval.bind("<Leave>", lambda e: [self.cek_tuval.unbind_all(o) for o in TEKERLEK])
         for gv in self.uyg.grup_var:
             gv.trace_add("write", lambda *_: self.after_idle(self._cekmece_gruplar))
         self._filtre_ciz()
@@ -428,7 +441,7 @@ class Pano(tk.Frame):
             self.after_idle(self._hizala)
 
     def _tekerlek(self, e):
-        self.tuval.yview_scroll(int(-e.delta / 120), "units")
+        self.tuval.yview_scroll(_tekerlek_adim(e, en_az_bir=False), "units")
 
     # ------------------------------------------------------------ dışarıdan çağrılanlar (onhazirlik.py kancaları)
     def donem_degisti(self):
@@ -777,7 +790,7 @@ class Pano(tk.Frame):
 
     def _cek_tekerlek(self, e):
         if self.cek_ic.winfo_reqheight() > self.cek_tuval.winfo_height():
-            self.cek_tuval.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+            self.cek_tuval.yview_scroll(_tekerlek_adim(e), "units")
 
     def _grup_durumu(self, anahtarlar, kaynak):
         d = [kaynak.get(a) for a in anahtarlar if kaynak.get(a)]

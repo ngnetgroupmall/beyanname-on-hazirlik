@@ -23,6 +23,8 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
+import sistem
+
 SUREC = "E-Mukellef"
 # Basılmasına izin verilen düğmeler (yazının başı). Listede olmayan hiçbir şeye basılmaz.
 IZINLI = ("Giriş Yap", "Beyanname Ara", "Seçili Evrakları Yükle", "SGK Evraklarını Ara", "Bu Adımı Atla",
@@ -298,6 +300,9 @@ def aktar(gunluk, tarih_bas, tarih_bit, sgk=True, yalniz_listele=False, iptal=No
     """GİB'de tarih_bas–tarih_bit (gg.aa.yyyy, yükleme tarihi) aralığında verilmiş ve siteye henüz yüklenmemiş evrakları aktarır.
     Döner: {durum: 'yuklendi' | 'liste' | 'kayit_yok' | 'hata' | 'iptal', mesaj, bulunan, isaretli, evraklar: [...], yuklenen: [...]}."""
     b = {"durum": "hata", "mesaj": "", "bulunan": 0, "isaretli": 0, "evraklar": [], "evrak_ayrinti": [], "yuklenen": []}
+    if not sistem.WINDOWS:
+        b["mesaj"] = sistem.yalniz_windows("GİB'den E-Mükellef'e aktarma (E-Mükellef masaüstü programı)")
+        return b
     s = None
     try:
         s = _Surucu(gunluk, iptal)

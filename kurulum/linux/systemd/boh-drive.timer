@@ -1,0 +1,10 @@
+[Unit]
+Description=Beyanname On Hazirlik - 15 dakikada bir Drive kopyasi
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -19,7 +19,9 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-FIRMALAR = Path(r"D:\Claude\Firmalar")
+import sistem
+
+FIRMALAR = Path(r"D:\Claude\Firmalar") if sistem.WINDOWS else Path.home() / "Firmalar"     # program açılışta kayıt köküne çevirir
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz",
          "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
 DURUM_ADI = {"veri": "Veri var", "kayit_yok": "Kayıt yok", "hata": "HATA", "calistirilmadi": "Çalıştırılmadı"}
@@ -38,7 +40,8 @@ SAYFA_ADI = {"Luca UTTS Akaryakıt Giderleri": "Luca UTTS", "KDV 2 Ödeme Sorgul
              "Luca Mizan (01.01 - ay sonu)": "Luca Mizan (yıl)", "Luca Akıllı Entegrasyon Alış Belgeleri": "Luca Akıllı Ent. Alış",
              "Luca Akıllı Entegrasyon Satış Belgeleri": "Luca Akıllı Ent. Satış", "Luca Bordro Dökümü": "Luca Bordro",
              "Luca e-SMM Alış (serbest meslek makbuzları)": "Luca e-SMM Alış",
-             "Luca e-SMM Satış (serbest meslek makbuzları)": "Luca e-SMM Satış"}
+             "Luca e-SMM Satış (serbest meslek makbuzları)": "Luca e-SMM Satış",
+             "SGK İşe Giriş / İşten Çıkış Bildirgeleri": "SGK Giriş-Çıkış"}
 AD_SINIRI = 150          # uzantı ve sürüm eki dahil dosya adı
 YOL_SINIRI = 240         # tam yol
 
@@ -100,7 +103,7 @@ def guvenli_yaz(hedef: Path, bayt: bytes) -> Path:
     gecici = hedef.with_name(f".~{uuid.uuid4().hex}.tmp")
     gecici.write_bytes(bayt)
     try:
-        os.rename(gecici, hedef)
+        sistem.guvenli_tasi(gecici, hedef)
     except Exception:
         gecici.unlink(missing_ok=True)
         raise
@@ -502,6 +505,123 @@ def tebligat_kaydet(firma, klasor, belge, pdf, gunluk=print):
     if uz_ham == ".imz" and pdf:
         yollar.append(guvenli_yaz(hedef / f"{kok}.pdf", pdf))
     return yollar, "yeni"
+
+
+# ================================================================ SGK işe giriş / işten çıkış bildirgeleri (kullanıcı kararı 17.12.2026)
+# Firma: <Firma>\Beyannameler\MUHSGK\<YYYY-AA>\İşe Giriş Çıkış\ (ay = giriş/ayrılış tarihinin ayı): bildirge PDF'leri + aylık Excel listesi.
+# Toplu indirmede tüm mükelleflerin listesi ayrıca <kök>\_Genel\SGK İşe Giriş Çıkış\ altına tek Excel olarak yazılır.
+GIRIS_CIKIS_KLASORU = "İşe Giriş Çıkış"
+GIRIS_CIKIS_GENEL = ("_Genel", "SGK İşe Giriş Çıkış")
+GIRIS_CIKIS_BASLIK = ["Kayıt no", "Şube", "Belge türü", "TCKN", "Ad Soyad", "Giriş / ayrılış tarihi", "İşlem tarihi", "PDF dosyası"]
+
+
+def giris_cikis_klasoru(klasor, yil, ay, gunluk=print):
+    hedef = firma_klasoru(klasor) / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}" / GIRIS_CIKIS_KLASORU
+    if not hedef.is_dir():
+        hedef.mkdir(parents=True)
+        gunluk(f"Klasör açıldı: {hedef}")
+    return hedef
+
+
+def giris_cikis_mevcut(hedef, kayit_id):
+    """Bu E-Mükellef kayıt numaralı bildirgenin PDF'i klasörde varsa yolu (yeniden indirilmez)."""
+    try:
+        return next((p for p in hedef.glob(f"*(kayıt {kayit_id}).pdf") if p.stat().st_size > 0), None)
+    except OSError:
+        return None
+
+
+def giris_cikis_pdf_adi(hedef, firma, kayit):
+    t = kayit["tarih"]
+    return _kisalt_ad(hedef, f"{firma} {t[6:]}-{t[3:5]}-{t[:2]} {kayit['tur']} ", kayit["ad"], f" (kayıt {kayit['id']})", uzanti_payi=25)
+
+
+def giris_cikis_pdf_kaydet(firma, klasor, kayit, bayt, gunluk=print):
+    """Bildirge PDF'i -> (yol, 'yeni'|'ayni'|'yeni_ad'). Aynı kayıt numaralı PDF varsa ona dokunulmaz."""
+    y, a = int(kayit["tarih"][6:]), int(kayit["tarih"][3:5])
+    hedef = giris_cikis_klasoru(klasor, y, a, gunluk=gunluk)
+    var = giris_cikis_mevcut(hedef, kayit["id"])
+    if var is not None:
+        return var, "ayni"
+    return belge_kaydet(hedef, giris_cikis_pdf_adi(hedef, firma, kayit), ".pdf", bayt, ayni_mi=_pdf_ayni, gunluk=gunluk)
+
+
+def _metin_hucre(c, v):
+    """Excel formül enjeksiyonu olmasın: '=' '+' '-' '@' ile başlayan metin FORMÜL değil metin olarak yazılır."""
+    c.value = v
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@"):
+        c.data_type = "s"
+
+
+def _giris_cikis_xlsx(baslik_satirlari, kolonlar, satirlar):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Liste"
+    for i, s in enumerate(baslik_satirlari, 1):
+        _metin_hucre(ws.cell(row=i, column=1), s)
+        ws.cell(row=i, column=1).font = Font(bold=(i == 1))
+    r0 = len(baslik_satirlari) + 2
+    for j, k in enumerate(kolonlar, 1):
+        c = ws.cell(row=r0, column=j, value=k)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F3A5F")
+    for i, satir in enumerate(satirlar, r0 + 1):
+        for j, v in enumerate(satir, 1):
+            _metin_hucre(ws.cell(row=i, column=j), v)
+    for j, k in enumerate(kolonlar, 1):
+        uz = max([len(str(k))] + [len(str(s[j - 1] or "")) for s in satirlar[:500]])
+        ws.column_dimensions[get_column_letter(j)].width = min(60, max(10, uz + 2))
+    ws.freeze_panes = ws.cell(row=r0 + 1, column=1)
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def giris_cikis_excel(firma, vkn, yil, ay, kayitlar, pdf_adlari):
+    """Firmanın bir aylık listesi (Excel baytı). Sorgu zamanı hücreye yazılmaz (aynı içerik yeniden kaydedilmesin)."""
+    bas = [f"{firma} — {AYLAR[ay - 1]} {yil} SGK işe giriş / işten çıkış bildirgeleri",
+           f"VKN/TCKN: {vkn or '-'}  ·  Kaynak: E-Mükellef İşe Giriş Çıkış listesi (E-Mükellef SGK'dan haftalık sorgular; son günlerin "
+           "bildirgeleri henüz listede olmayabilir)",
+           f"İşe giriş: {sum(k['tur'] == 'İşe Giriş' for k in kayitlar)}  ·  İşten çıkış: {sum(k['tur'] == 'İşten Çıkış' for k in kayitlar)}"]
+    satirlar = [[k["id"], k["sube"], k["tur"], k["tckn"], k["ad"], k["tarih"], k["islem_tarihi"], pdf_adlari.get(k["id"], "İNDİRİLEMEDİ")]
+                for k in kayitlar]
+    return _giris_cikis_xlsx(bas, GIRIS_CIKIS_BASLIK, satirlar)
+
+
+def _xlsx_aile_kaydet(hedef, on_ek, bayt, gunluk=print):
+    """'<on_ek> (sorgu GG.AA.YYYY).xlsx' ailesi: EN YENİ dosya aynı hücrelere sahipse yazılmaz, değilse yeni ad (üzerine yazma yok)."""
+    try:
+        aile = [p for p in hedef.glob("*.xlsx") if p.name.startswith(on_ek + " (sorgu ")]
+        en_yeni = max(aile, key=lambda p: p.stat().st_mtime, default=None)
+        if en_yeni is not None and _xlsx_hucre_ozeti(en_yeni.read_bytes()) == _xlsx_hucre_ozeti(bayt):
+            return en_yeni, "ayni"
+    except Exception:                               # bozuk/yarım eski dosya: aynı sayılmaz
+        pass
+    return belge_kaydet(hedef, temiz_ad(f"{on_ek} (sorgu {datetime.now():%d.%m.%Y})"), ".xlsx", bayt, gunluk=gunluk, karsilastir=())
+
+
+def giris_cikis_excel_kaydet(firma, klasor, yil, ay, bayt, gunluk=print):
+    hedef = giris_cikis_klasoru(klasor, yil, ay, gunluk=gunluk)
+    return _xlsx_aile_kaydet(hedef, temiz_ad(f"{firma} {AYLAR[ay - 1]} {yil} SGK Ise Giris Cikis Listesi"), bayt, gunluk=gunluk)
+
+
+def giris_cikis_toplu_excel_kaydet(yil, ay, kayitlar, firma_bilgi, gunluk=print):
+    """Toplu indirme: tüm mükelleflerin bir aylık listesi -> <kök>\\_Genel\\SGK İşe Giriş Çıkış\\. firma_bilgi: {mid: (ad, klasör|None)}."""
+    hedef = Path(FIRMALAR).joinpath(*GIRIS_CIKIS_GENEL)
+    if not hedef.is_dir():
+        hedef.mkdir(parents=True)
+        gunluk(f"Klasör açıldı: {hedef}")
+    bas = [f"Tüm mükellefler — {AYLAR[ay - 1]} {yil} SGK işe giriş / işten çıkış bildirgeleri (E-Mükellef listesi)",
+           f"{len({k['mid'] for k in kayitlar})} mükellef, {len(kayitlar)} bildirge. PDF'ler klasörü tanımlı firmaların "
+           f"Beyannameler\\MUHSGK\\<dönem>\\{GIRIS_CIKIS_KLASORU} klasörüne indirildi."]
+    kol = ["Mükellef", "VKN/TCKN", "Firma klasörü"] + GIRIS_CIKIS_BASLIK[:-1]
+    satirlar = []
+    for k in kayitlar:
+        ad, kl = firma_bilgi.get(k["mid"], (k["unvan"], None))
+        satirlar.append([k["unvan"], k["vkn"], kl or "— tanımsız (PDF indirilmedi)", k["id"], k["sube"], k["tur"], k["tckn"], k["ad"],
+                         k["tarih"], k["islem_tarihi"]])
+    return _xlsx_aile_kaydet(hedef, temiz_ad(f"{yil}-{ay:02d} Tum Mukellefler SGK Ise Giris Cikis Listesi"),
+                             _giris_cikis_xlsx(bas, kol, satirlar), gunluk=gunluk)
 
 
 # ================================================================ Kontrol özeti (Markdown)

@@ -20,12 +20,14 @@ import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
+import sistem
 
 KLASOR = Path(__file__).resolve().parent
-VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+VERI = sistem.veri_klasoru()
 AYARLAR = VERI / "ayarlar.json"
 # programın geliştirildiği bilgisayardaki kök (ortam değişkeni yalnız testler için: "başka bilgisayar" dalını zorlar)
-VARSAYILAN_KOK = Path(os.environ.get("KDV_VARSAYILAN_KOK") or r"D:\Claude\Firmalar")
+VARSAYILAN_KOK = Path(os.environ.get("KDV_VARSAYILAN_KOK")
+                      or (r"D:\Claude\Firmalar" if sistem.WINDOWS else str(Path.home() / "Firmalar")))
 KOK_ANAHTARI = "firmalar_klasoru"
 ADRES_ANAHTARI = "emukellef_adresi"
 LOGO = VERI / "logo.png"        # kullanıcının KENDİ seçtiği logo (varsa varsayılanın yerine geçer); kullanıcı verisindedir

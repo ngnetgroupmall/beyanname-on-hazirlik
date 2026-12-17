@@ -15,7 +15,6 @@ firmanın Luca'daki karşılığı (luca_sirket_id) tanımlı değilse Luca firm
 """
 import base64
 import json
-import msvcrt
 import os
 import queue
 import re
@@ -42,11 +41,12 @@ import pano  # noqa: E402
 import tarayici  # noqa: E402
 import totp_kasasi  # noqa: E402
 from tarayici import EMK_SORGULARI, FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, Isci, acil_metni, kisa_sonuc  # noqa: E402
+import sistem
 import mihsap_kasasi  # noqa: E402
 import mihsap_masaustu  # noqa: E402
 
 PROGRAM_ADI = "Beyanname Ön Hazırlık"
-VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+VERI = sistem.veri_klasoru()
 GUNLUK = VERI / "gunluk.txt"
 MUKELLEF_ONBELLEK = VERI / "mukellefler.json"
 LUCA_FIRMA_ONBELLEK = VERI / "luca_firmalar.json"
@@ -60,7 +60,7 @@ HUKUKI_EK = {"ltd", "ltd.", "limited", "şti", "şti.", "sti", "a.ş", "a.ş.", 
              "sanayi", "tic", "tic.", "ticaret", "ve", "dış", "iç", "ithalat", "ihracat", "inşaat", "pazarlama", "ins."}
 
 # ---------------------------------------------------------------- görünüm
-YAZI = "Segoe UI"
+YAZI = sistem.yazi_tipi()
 R = {"lacivert": "#1f3a5f", "zemin": "#f1f3f6", "kart": "#ffffff", "cizgi": "#d9dde3", "gri": "#6b7785", "acik_gri": "#8a94a3",
      "yazi": "#1f2933", "yesil": "#1a7f37", "yesil_z": "#e8f5ec", "kirmizi": "#b42318", "kirmizi_z": "#fde8e6",
      "mavi": "#1f5fbf", "mavi_z": "#e3edfb", "sari": "#b36b00", "sari_z": "#fff4de", "yok": "#55606e", "yok_z": "#eef0f3",
@@ -68,7 +68,7 @@ R = {"lacivert": "#1f3a5f", "zemin": "#f1f3f6", "kart": "#ffffff", "cizgi": "#d9
 
 # (grup adı, sorgu anahtarları) — sıra ekrandaki sıradır; SOL_GRUPLAR sol sütuna girer
 GRUPLAR = [
-    ("Beyannameler", ["beyan", "muhsgk", "sgk6661"]),
+    ("Beyannameler", ["beyan", "muhsgk", "sgk6661", "sgk_giris_cikis"]),
     ("Faturalar", ["efatura_gelen", "efatura_giden", "earsiv", "earsiv_giden", "adina", "iptal_itiraz"]),
     ("Ödemeler ve borç", ["kdv2", "s109", "alindi", "tahsilat", "borc"]),
     ("Satış kanalları", ["okc", "pos", "todeb"]),
@@ -78,14 +78,15 @@ GRUPLAR = [
               "luca_bordro", "luca_utts"]),
     ("Mihsap", ["mihsap_satis", "mihsap_alis", "mihsap_ent"]),
 ]
-SOL_GRUPLAR = (0, 1, 3, 4)                    # dar ekranda iki sütun — sol: 15 sorgu; sağ (ödemeler, GİB yazışmaları, Luca): 15 sorgu
+SOL_GRUPLAR = (0, 1, 3, 4)                    # dar ekranda iki sütun — sol: 16 sorgu; sağ (ödemeler, GİB yazışmaları, Luca): 15 sorgu
 UC_SUTUN = ((0, 1), (2, 3, 4), (5, 6, 7))        # geniş ekranda üç sütun (alt panel/sonuç kutuları için yer kalsın)
 GENIS_EKRAN = 1500                            # ekran bu genişlikteyse pencere genişler ve sorgular üç sütuna dizilir
 _gruplu = {k for _, ks in GRUPLAR for k in ks}
 _diger = [k for k, _ in SORGULAR if k not in _gruplu]
 if _diger:                                   # yeni eklenen sorgu gruba konmadıysa kaybolmasın
     GRUPLAR.append(("Diğer", _diger))
-KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661": "SGK 6661 asgari ücret desteği", "efatura_gelen": "Gelen e-fatura", "efatura_giden": "Giden e-fatura",
+KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661": "SGK 6661 asgari ücret desteği",
+           "sgk_giris_cikis": "SGK işe giriş / çıkış bildirgeleri", "efatura_gelen": "Gelen e-fatura", "efatura_giden": "Giden e-fatura",
            "earsiv": "Gelen e-arşiv", "earsiv_giden": "Giden e-arşiv", "adina": "Adına düzenlenenler", "iptal_itiraz": "E-arşiv iptal / itiraz",
            "kdv2": "KDV2 ödemesi (4017)", "s109": "109 sorumlu sıfatıyla KDV", "alindi": "Ödeme / alındı", "tahsilat": "GİB tahsilat bilgileri",
            "borc": "Vergi borcu", "okc": "ÖKC (Z raporu)", "pos": "POS tahsilatı", "todeb": "TÖDEB", "ithalat": "İthalde ödenen KDV",
@@ -99,9 +100,10 @@ KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661":
            "mihsap_satis": "Z raporları / satış belgeleri", "mihsap_alis": "Alış fişleri (kâğıt)", "mihsap_ent": "Entegratör red / iptal"}
 # KDV işinde gerekmeyen sorgular (kullanıcı kararı 10.12.2026): varsayılanda işaretsiz; bordro/6661/alındı MUHSGK'da istenir
 # luca_esmm_satis: e-SMM satışı her firmada olmaz, varsayılanda işaretsiz; alış her firmada çalışır (kullanıcı kararı 12.12.2026)
-KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat", "luca_esmm_satis")
+KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis")
 HAZIR = [("KDV (varsayılan)", [k for k, _ in SORGULAR if k not in KDV_DISI]),
-         ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir", "luca_esmm_alis") if k in dict(SORGULAR)]),
+         ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "luca_kebir", "luca_esmm_alis")
+                     if k in dict(SORGULAR)]),
          ("Tümü", [k for k, _ in SORGULAR]), ("Yalnız faturalar", GRUPLAR[1][1]),
          ("Beyanname + ödemeler", GRUPLAR[0][1] + GRUPLAR[2][1]), ("Yalnız GİB yazışmaları", GRUPLAR[5][1]),
          ("Yalnız Luca", GRUPLAR[6][1]), ("Luca hariç", [k for k, _ in SORGULAR if k not in LUCA_SORGULARI]), ("Hiçbiri", [])]
@@ -195,7 +197,7 @@ def tek_kopya_kilidi():
     VERI.mkdir(parents=True, exist_ok=True)
     f = open(VERI / "program.lock", "a+")
     try:
-        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        sistem.dosya_kilidi(f)
     except OSError:
         return None
     return f
@@ -1418,6 +1420,8 @@ class RaporPenceresi(tk.Toplevel):
         ic.bind("<Configure>", lambda e: tuval.configure(scrollregion=tuval.bbox("all")))
         tuval.bind("<Configure>", lambda e: tuval.itemconfigure(pencere, width=e.width))
         self.bind("<MouseWheel>", lambda e: tuval.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.bind("<Button-4>", lambda e: tuval.yview_scroll(-1, "units"))     # Linux (X11) tekerleği
+        self.bind("<Button-5>", lambda e: tuval.yview_scroll(1, "units"))
         self.bind("<Escape>", lambda e: self.destroy())
 
         ust = tk.Frame(ic, bg=R["zemin"])
@@ -2023,6 +2027,9 @@ class Uygulama:
 
     def _mihsap_md_baslat(self):
         """Mihsap entegratör sorgusu (mihsap_ent) Mihsap Desktop'tan yapılır; uygulama bağlantı portuyla açık olmalı."""
+        if not sistem.WINDOWS:
+            messagebox.showinfo("Mihsap Desktop", sistem.yalniz_windows("Mihsap Desktop"), parent=self.kok)
+            return
         d = mihsap_masaustu.durum()["durum"]
         if d == "kurulu_degil":
             messagebox.showinfo("Mihsap Desktop", "Mihsap Desktop bu bilgisayarda kurulu değil.", parent=self.kok)
@@ -2425,7 +2432,7 @@ class Uygulama:
             self.b_aktar.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu) else "normal")
         if hasattr(self, "b_rapor"):
             self.b_rapor.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu) else "normal")
-        for b_ in (getattr(self, "b_toplu", None), getattr(self, "b_toplu_beyan", None)):
+        for b_ in (getattr(self, "b_toplu", None), getattr(self, "b_toplu_beyan", None), getattr(self, "b_giris_cikis", None)):
             if b_ is not None:
                 try:
                     b_.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu or self.toplu) else "normal")
@@ -2686,6 +2693,19 @@ class Uygulama:
         if self.komut and self.komut.get("durum") == "calisiyor":
             self._komut_bitir("hata", neden="takıldı, program yeniden başlatıldı — yeniden isteyin")
         self._durum_dosyasi_yaz(zorla=True)
+        if sistem.servis_altinda_mi():            # Linux sunucu: systemd servisi yeniden başlatır (cgroup'taki yardımcı da ölür)
+            kod, metin = sistem.servisi_yeniden_baslat()
+            if kod != 0:
+                self._yaz(f"HATA: servis yeniden başlatılamadı: {metin}. 'komut.py yeniden' ile açın.")
+            return
+        if not sistem.WINDOWS:
+            try:
+                komut = Path(__file__).with_name("komut.py")
+                sistem.ayrik_baslat([sys.executable, "-X", "utf8", str(komut), "bekci-yeniden", "--pid", str(os.getpid())],
+                                    cwd=str(komut.parent))
+            except OSError as e:
+                self._yaz(f"HATA: bekçi yardımcısı başlatılamadı: {e}. Programı elle kapatıp açın.")
+            return
         try:
             import subprocess
             komut = Path(__file__).with_name("komut.py")
@@ -3039,7 +3059,8 @@ class Uygulama:
         bu, onc, ode = f"{A[ay - 1]} {yil}", f"{A[p_ay - 1]} {p_yil}", f"{A[o_ay - 1]} {o_yil}"
         self.donem_yazi.configure(text=bu)
         self.donem_ipucu.configure(text=f"Önceki dönem: {onc} · KDV2 ödeme ayı: {ode}")
-        kapsam = {"beyan": onc, "muhsgk": f"{A[p_ay - 1]} – {A[ay - 1]}", "sgk6661": f"{yil - 1} – {yil}" if ay == 1 else f"{yil} yılı", "efatura_gelen": bu, "efatura_giden": bu, "earsiv": bu,
+        kapsam = {"beyan": onc, "muhsgk": f"{A[p_ay - 1]} – {A[ay - 1]}", "sgk6661": f"{yil - 1} – {yil}" if ay == 1 else f"{yil} yılı",
+                  "sgk_giris_cikis": f"{A[p_ay - 1]} – {A[ay - 1]}", "efatura_gelen": bu, "efatura_giden": bu, "earsiv": bu,
                   "earsiv_giden": bu, "adina": "çapraz kontrol", "iptal_itiraz": f"{A[ay - 1]} – {A[o_ay - 1]}",
                   "kdv2": f"ödeme ayı {A[o_ay - 1]}", "s109": f"{A[ay - 1]} – {A[o_ay - 1]}", "alindi": f"{A[ay - 1]} – {A[o_ay - 1]}",
                   "tahsilat": f"{A[p_ay - 1]} – {A[o_ay - 1]}", "borc": "bugün", "okc": bu, "pos": bu, "todeb": bu, "ithalat": bu,
@@ -3168,7 +3189,8 @@ class Uygulama:
     def _ac(self, yol):
         try:
             if yol and Path(yol).exists():
-                os.startfile(yol)
+                if not sistem.dosya_ac(yol):
+                    self._yaz(f"Dosya/klasör: {yol}")
             else:
                 self._yaz(f"UYARI: açılacak dosya/klasör bulunamadı: {yol}")
         except OSError as e:
@@ -3480,6 +3502,10 @@ class Uygulama:
         self.b_sik_duzenle = yap("Listeyi düzenle", self._sik_duzenle, 0)
         self.b_toplu = yap("Toplu sorgula" if not self.toplu else "Sürüyor…", self._toplu_baslat, 1)
         self.b_toplu_beyan = yap("Beyanname indir", self._toplu_beyan_baslat, 2)
+        self.b_giris_cikis = tk.Button(self.sik_satir, text="SGK işe giriş / çıkış indir (tüm mükellefler)", command=self._giris_cikis_toplu_baslat,
+                                       relief="flat", bd=0, cursor="hand2", font=(YAZI, 8, "bold"), bg=R["dugme_z"], fg=R["lacivert"],
+                                       activebackground=R["secili_z"], disabledforeground=R["acik_gri"], padx=4, pady=2)
+        self.b_giris_cikis.grid(row=2, column=0, columnspan=3, sticky="we", pady=(3, 0))
         for c in range(3):
             self.sik_satir.grid_columnconfigure(c, weight=1, uniform="sik")
         self._dugme_guncelle()
@@ -3593,6 +3619,70 @@ class Uygulama:
             self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
             return
         self._toplu_calistir("beyan", plan, atlanan, ay, yil)
+
+    # ---- SGK işe giriş / işten çıkış bildirgeleri, toplu (kullanıcı isteği 17.12.2026): tek liste isteği, tüm mükellefler
+    def _giris_cikis_firmalari(self):
+        """Toplu indirmenin mükellefleri: programdaki TÜM mükellefler (VKN uyuşmazlığı olanlar hariç). Klasörü olmayanın kaydı yalnız
+        toplu Excel'e yazılır (kullanıcı kararı 17.12.2026). Döner: (firmalar, atlanan)."""
+        firmalar, atlanan = [], []
+        for t in self.tum:
+            if vkn_engeli(t):
+                atlanan.append((t.get("ad") or t["unvan"], vkn_engeli(t)))
+                continue
+            firmalar.append({"id": t["id"], "ad": t.get("ad") or unvan_sade(t["unvan"]), "klasor": t.get("klasor"), "vkn": t.get("vkn", ""),
+                             "unvan": t["unvan"]})
+        return firmalar, atlanan
+
+    def _giris_cikis_toplu_baslat(self, komut=False, ay=None, yil=None):
+        """'SGK işe giriş / çıkış indir': seçili dönemin bildirgeleri tüm mükellefler için (PDF + Excel firma klasörüne, toplu Excel _Genel'e)."""
+        if not komut:
+            if not self._kok_gerekli():
+                return
+            if self._toplu_mesgul():
+                self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
+                return
+            if self.emk is not True and not self.gorunur:
+                self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra yeniden basın.")
+                self.giris_ac()
+                return
+            ay, yil = self._donem()
+        firmalar, atlanan = self._giris_cikis_firmalari()
+        if not firmalar:
+            return "mükellef listesi boş"
+        if not komut:
+            klasorlu = sum(1 for x in firmalar if x["klasor"])
+            genel = "\\".join(cikti.GIRIS_CIKIS_GENEL)
+            metin = (f"{cikti.AYLAR[ay - 1]} {yil} döneminde (giriş/ayrılış tarihine göre) E-Mükellef'in işe giriş / işten çıkış listesi "
+                     f"{len(firmalar)} mükellef için alınacak.\n\n• Klasörü tanımlı {klasorlu} firma: PDF'ler + aylık Excel → "
+                     f"<Firma>\\Beyannameler\\MUHSGK\\<dönem>\\{cikti.GIRIS_CIKIS_KLASORU}\n• Tüm mükellefler: toplu Excel → "
+                     f"{genel}\n\nSGK'ya yeni sorgu YAPILMAZ (E-Mükellef'in haftalık sorgusu kullanılır)."
+                     + ("\n\nAtlanacak (VKN uyuşmazlığı): " + ", ".join(a for a, _ in atlanan[:10]) if atlanan else "") + "\n\nBaşlasın mı?")
+            if not messagebox.askyesno("SGK işe giriş / çıkış", metin, parent=self.kok):
+                return
+            if self._toplu_mesgul():
+                return
+        self._alt_goster("gunluk")
+        self.isci.gonder("giris_cikis_toplu", firmalar=firmalar, ay=ay, yil=yil)
+        self.beyan_kosu = True                      # ortak tek-görev kilidi (Durdur açık)
+        self.beyan_sira = getattr(self.isci, "sira", None)
+        self._dugme_guncelle()
+        return None
+
+    def _giris_cikis_sonucu(self, b):
+        baslik_ = f"SGK işe giriş / çıkış — {b.get('donem', '')}"
+        satirlar = [f"  • {x['ad']}: {x['giris']} giriş, {x['cikis']} çıkış (PDF {x.get('yeni', 0)} yeni, {x.get('ayni', 0)} vardı"
+                    + (f", {x['indirilemedi']} İNDİRİLEMEDİ" if x.get("indirilemedi") else "") + ")" for x in b.get("firmalar") or []]
+        metin = (b.get("mesaj") or "") + ("\n\n" + "\n".join(satirlar[:25]) + (f"\n  … ve {len(satirlar) - 25} firma daha" if len(satirlar) > 25 else "")
+                                         if satirlar else "")
+        if b.get("klasorsuz"):
+            metin += "\n\nKlasörü tanımsız (yalnız toplu Excel'de): " + ", ".join(b["klasorsuz"][:15]) + (" …" if len(b["klasorsuz"]) > 15 else "")
+        if b.get("durum") in ("veri", "kayit_yok"):
+            if b.get("toplu_excel") and messagebox.askyesno(baslik_, metin + "\n\nToplu Excel açılsın mı?", parent=self.kok):
+                self._ac(b["toplu_excel"])
+            elif not b.get("toplu_excel"):
+                messagebox.showinfo(baslik_, metin, parent=self.kok)
+        else:
+            messagebox.showwarning(baslik_, "Sorun var ya da eksik:\n" + metin, parent=self.kok)
 
     def _toplu_plan_sorgu(self, idler, secim, sor):
         """Toplu sorgu planı -> (plan, atlanan). sor=True: eksik klasör / Luca firması kullanıcıya sorulur (kalıcı kaydedilir);
@@ -3871,6 +3961,19 @@ class Uygulama:
                       + (" + aktarılanları indir" if indir else ""))
             self._aktar_gonder({"tarih_bas": f"{bas:%d.%m.%Y}", "tarih_bit": f"{bit:%d.%m.%Y}", "sgk": istek.get("sgk", True) is not False,
                                 "yalniz_listele": not yukle}, indir=indir, komut=True)
+        elif tur == "giris_cikis":                  # Claude: SGK işe giriş / çıkış bildirgeleri, tüm mükellefler (komut.py giris-cikis)
+            ay, yil = istek.get("ay"), istek.get("yil")
+            if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
+                return reddet("dönem geçersiz")
+            if self.emk is not True:
+                return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")
+            donem = f"{cikti.AYLAR[ay - 1]} {yil}"
+            self.komut = {"id": kid, "durum": "calisiyor", "tur": "giris_cikis", "firma": "tüm mükellefler", "donem": donem, "baslangic": simdi}
+            self._yaz(f"Komut alındı (komut.py): SGK işe giriş / çıkış indirme — tüm mükellefler — {donem}")
+            neden = self._giris_cikis_toplu_baslat(komut=True, ay=ay, yil=yil)
+            if neden:
+                self.komut = None
+                return reddet(neden)
         elif tur == "luca_iptal":                   # Claude: bekleyen/çalışan Luca işlerini iptal (hedef yoksa hepsi)
             hedef = istek.get("hedef") or None
             silinen = []
@@ -3937,6 +4040,8 @@ class Uygulama:
             return "Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')"
         if istek.get("robot") not in (None, "sgk"):
             return "robot yalnız 'sgk' olabilir (Luca'nın GİB robotu kullanılmaz; kullanıcı kararı 11.12.2026)"
+        if istek.get("robot") and not sistem.WINDOWS:
+            return sistem.yalniz_windows("LucaProxy robotu (SGK)")
         if istek.get("robot") and istek.get("yazma") is not True:
             return "robot (LucaProxy) yalnız yazma kipinde"
         is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
@@ -3972,7 +4077,7 @@ class Uygulama:
             for p in sorted(KOMUT_LUCA_KLASORU.glob("*.json"), key=self._luca_dosya_sirasi)[:10]:      # geliş sırasıyla
                 alinan = p.with_suffix(".alindi")
                 try:
-                    os.rename(p, alinan)
+                    sistem.guvenli_tasi(p, alinan)
                 except OSError:
                     continue
                 try:
@@ -4570,6 +4675,13 @@ class Uygulama:
                 self.toplu["bitis"] = veri          # toplu indirmede firma başına pencere açılmaz; özet sonda
             else:
                 self.kok.after(60, lambda v=veri: self._beyanname_sonucu(v))
+        elif tur == "giris_cikis_bitti":
+            self._beyan_bitti()
+            if self.komut and self.komut.get("durum") == "calisiyor" and self.komut.get("tur") == "giris_cikis":
+                self._komut_kapat("bitti" if veri.get("durum") != "hata" else "hata", sonuc={a: veri.get(a) for a in (
+                    "durum", "mesaj", "bildirge", "firmalar", "klasorsuz", "toplu_excel")})
+            else:
+                self.kok.after(60, lambda v=veri: self._giris_cikis_sonucu(v))
         elif tur == "firma_bilgi_bitti":
             if not veri.get("otomatik"):
                 self._beyan_bitti()
@@ -4619,6 +4731,8 @@ class Uygulama:
                 self._komut_kapat("hata", "aktarma sonuç üretmeden bitti (başlamadan durdurulmuş olabilir)")
         elif tur == "gorev_bitti" and self.beyan_kosu and veri.get("sira") == self.beyan_sira:
             self._beyan_bitti()                     # beyanname görevi sonuç olayı üretmeden bitti (ör. başlamadan durduruldu)
+            if self.komut and self.komut.get("durum") == "calisiyor" and self.komut.get("tur") == "giris_cikis":
+                self._komut_kapat("hata", "işe giriş/çıkış indirme sonuç üretmeden bitti (başlamadan durdurulmuş olabilir)")
         elif tur == "gorev_bitti":                  # işçide bir görev bitti: komutun KENDİ görevi 'bitti' olayı üretmeden bittiyse hata
             if (self.komut and self.komut.get("durum") == "calisiyor" and self.komut_sira is not None
                     and veri.get("sira") == self.komut_sira):

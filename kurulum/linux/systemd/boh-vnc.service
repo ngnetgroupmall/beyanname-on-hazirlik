@@ -1,0 +1,11 @@
+[Unit]
+Description=Beyanname On Hazirlik - noVNC (yalniz 127.0.0.1:6080; disariya tailscale serve ile)
+Requires=boh-x11vnc.service
+After=boh-x11vnc.service
+
+[Service]
+ExecStart=/usr/bin/websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

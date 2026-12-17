@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import emukellef
 import luca
 import mihsap
+import sistem
 
 EXE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "mihsap-desktop" / "Mihsap Desktop.exe"
 SUREC_ADI = "Mihsap Desktop.exe"
@@ -55,7 +56,7 @@ TEKRAR_UYARISI = re.compile(r"zaten sorgu|tekrar sorgu|bekley", re.I)
 BILGI_KUTUSU = ".ant-modal-confirm:visible"
 ONBELLEK_SURE = 30 * 60
 _ONBELLEK = {}                                  # (vkn, ay, yil) -> {"zaman": t, "parca": {(uid, sekme, bas, bit): [satırlar]}}
-KILIT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "mihsap_masaustu.kilit"
+KILIT = sistem.veri_klasoru() / "mihsap_masaustu.kilit"
 
 
 class MasaustuHatasi(mihsap.MihsapHatasi):
@@ -154,6 +155,8 @@ def _nazik_kapat(gunluk):
 def hazirla(gunluk, yeniden=False):
     """Mihsap Desktop'u portlu hale getirir. Döner: None (hazır) ya da engel nedeni (metin).
     Kapalıysa portla açar; portsuz açıksa yalnız yeniden=True ise nazikçe kapatıp portla açar."""
+    if not sistem.WINDOWS:
+        return sistem.yalniz_windows("Mihsap Desktop")
     d = durum()
     if d["durum"] == "portlu":
         return None
@@ -484,6 +487,8 @@ def calistir(p, f, ay, yil, gunluk, iptal=lambda: False):
     """mihsap_ent -> sonuç sözlüğü (emukellef._sonuc biçimi). Elle işlem gerekirse sonuçta '_md_engel' anahtarı olur (tarayici.py
     bu hizmeti çalıştırma boyunca durdurur); uygulama hiç kullanılamıyorsa MasaustuEngel."""
     ad = mihsap.AD["mihsap_ent"]
+    if not sistem.WINDOWS:
+        return emukellef.calistirilmadi(ad, sistem.yalniz_windows("Mihsap Desktop entegratör listesi"))
     vkn = mihsap.vkn_bul(f)
     if not vkn:
         return emukellef.calistirilmadi(ad, "Firmanın VKN'si bulunamadı (E-Mükellef mükellef listesi)")

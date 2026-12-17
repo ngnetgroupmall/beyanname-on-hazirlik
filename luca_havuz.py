@@ -30,8 +30,9 @@ import luca_islem
 import luca_kasasi
 import tarayici
 import totp_kasasi
+import sistem
 
-KOK = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+KOK = sistem.veri_klasoru()
 VARSAYILAN, TAVAN = 3, 6
 BOSTA_KAPAN = int(os.environ.get("KDV_LUCA_BOSTA_SN") or 15 * 60)    # ortam değişkeni yalnız test için
 SON_KAPAN = int(os.environ.get("KDV_LUCA_SON_SN") or 60 * 60)

@@ -1,0 +1,21 @@
+[Unit]
+Description=Beyanname On Hazirlik programi (Tk arayuzu Xvfb uzerinde)
+Requires=boh-xvfb.service
+After=boh-xvfb.service boh-wm.service
+
+[Service]
+UMask=0077
+Environment=DISPLAY=:99 XAUTHORITY=%h/.boh-Xauthority TZ=Europe/Istanbul LANG=C.UTF-8 PYTHONUTF8=1
+WorkingDirectory=%h/kdv-skills/program
+# Kasa anahtarı (sistem servisi boh-anahtar) hazır olana kadar en çok 60 sn bekle; yoksa program kasası kilitli açılır.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do [ "$$(stat -c %%s /run/boh/kasa.key 2>/dev/null)" = 32 ] && exit 0; sleep 1; done; echo "kasa anahtari yok"; exit 0'
+ExecStart=%h/boh-venv/bin/python -X utf8 %h/kdv-skills/program/baslat.pyw
+# Program kendisi kapanınca (Kapat / 'komut.py yeniden', çıkış 0) servis biter; çökerse 5 sn sonra yeniden açılır.
+# Takılma bekçisi 'systemctl --user restart boh' kullanır.
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

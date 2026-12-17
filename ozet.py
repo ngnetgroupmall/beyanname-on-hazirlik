@@ -348,6 +348,15 @@ def _sgk6661_bolumu(x, ay, yil):
     return s
 
 
+def _giris_cikis_bolumu(x):
+    """Kişisiz: mesaj + ay/şube bazında adetler. Kişi listesi firma klasöründeki Excel'de (Beyannameler\\MUHSGK\\<dönem>\\İşe Giriş Çıkış)."""
+    s = [f"- ({x['kapsam']}) {('HATA — ' if x['durum'] == 'hata' else '')}{x['mesaj'][:600]}"]
+    for r in (x.get("satirlar") or [])[:EN_FAZLA]:
+        if len(r) >= 4:
+            s.append(f"  - {_hucre(r[0])} | {_hucre(r[1])}: {r[2]} işe giriş, {r[3]} işten çıkış")
+    return s
+
+
 def _diger_bolumu(sonuclar):
     adlar = ("E-Arşiv Mükellef Adına Düzenlenenler", "E-Arşiv Portal İptal/İtiraz Talepleri", "İthalde Ödenen KDV", "Araç Bilgisi (mevcut)",
              "Araç Bilgisi (geçmiş)", "Araç Alım/Satım Bilgileri", "E-Tebligatlar", "GİB Bildirimlerim",
@@ -578,6 +587,9 @@ def ozet_metni(firma, donem_adi, sonuclar, dokum_kayitlari, beyanname_klasorleri
     sgk = _sonuc_bul(sonuclar, "SGK 6661 Asgari Ücret Desteği")
     if sgk:
         sat += ["## SGK 6661 asgari ücret desteği", ""] + _sgk6661_bolumu(sgk, *_donem_coz(donem_adi)) + [""]
+    gc = _sonuc_bul(sonuclar, "SGK İşe Giriş / İşten Çıkış Bildirgeleri")
+    if gc:
+        sat += ["## SGK işe giriş / işten çıkış bildirgeleri", ""] + _giris_cikis_bolumu(gc) + [""]
     sat += ["## Luca (muhasebe kayıtları)", ""] + _luca_bolumu(sonuclar, dokum_kayitlari) + [""]
     sat += ["## Diğer bulgular", ""] + _diger_bolumu(sonuclar) + [""]
     yok = [f"- {x['sorgu']} ({x['kapsam']}): {x['mesaj'][:120]}" for x in sonuclar if x["durum"] == "kayit_yok"]

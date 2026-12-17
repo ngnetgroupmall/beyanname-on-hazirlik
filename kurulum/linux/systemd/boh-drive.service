@@ -1,0 +1,6 @@
+[Unit]
+Description=Beyanname On Hazirlik - indirilenleri Google Drive'a kopyala (rclone)
+
+[Service]
+Type=oneshot
+ExecStart=%h/kdv-skills/program/kurulum/linux/drive_gonder.sh

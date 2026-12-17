@@ -17,6 +17,7 @@ Güvenlik (kazaya karşı; kötü niyete karşı değil):
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import time
@@ -28,6 +29,7 @@ import luca
 
 KLASOR = ayar.VERI / "luca-islem"
 BETIK_KLASORU = Path(__file__).resolve().parent.parent / "scripts" / "luca_betik"     # yalnız buradaki betikler çalışır
+os.environ.setdefault("KDV_BETIK_KLASORU", str(BETIK_KLASORU))     # betikler kardeş betiği buradan yükler (Linux sunucuda D:\ yok)
 ISLEMLER = ("durum", "ekran", "js", "betik")
 # okuma kipinde geçen GET dışı istekler (adres yolu + sorgu dizesi içinde aranır)
 OKUMA_DESENI = re.compile(r"(validate|kontrol|check|liste|list|getir|get|rapor|report|jasper|\.jq|sorgu|ara(ma)?\b|combo|donem|takip|indir|view|goster|bul|search|load)",

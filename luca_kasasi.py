@@ -13,8 +13,9 @@ import threading
 from pathlib import Path
 
 import giris_kasasi
+import sistem
 
-DOSYA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "luca_giris.json"
+DOSYA = sistem.veri_klasoru() / "luca_giris.json"
 HESAPLAR = (("ana", "Ana hesap"), ("ikinci", "İkinci hesap"))
 HESAP_ADI = dict(HESAPLAR)
 _KILIT = threading.Lock()

@@ -29,7 +29,6 @@ Geliştirme bilgisayarında (calisma\\paket.json yok) hiçbir şey yapmaz.
 """
 import hashlib
 import json
-import msvcrt
 import os
 import re
 import shutil
@@ -37,13 +36,14 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+import sistem
 
 DEPO = "ngnetgroupmall/beyanname-on-hazirlik"                                    # GitHub deposu: "kullanici/depo" (boşsa güncelleme denetlenmez)
 DAL = "main"
 # kurulum paketi (zip) deponun ayrı "paket" dalında durur; yeni paket gerektiğinde kullanıcıya bu adres verilir
 PAKET_ADRESI = f"https://github.com/{DEPO}/raw/paket/Beyanname-On-Hazirlik.zip"
 KLASOR = Path(__file__).resolve().parent
-VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
+VERI = sistem.veri_klasoru()
 PAKET = KLASOR.parent / "paket.json"         # yalnız taşınabilir pakette bulunur; güncellemeyle DEĞİŞMEZ
 MANIFEST = KLASOR / "surum.json"
 GUNLUK = KLASOR / "guncelleme_gunlugu.json"  # varsa: güncelleme yarım kaldı ya da yeni sürüm henüz açılıp onaylanmadı
@@ -71,7 +71,7 @@ def kilit_al():
     VERI.mkdir(parents=True, exist_ok=True)
     f = open(VERI / "program.lock", "a+")
     try:
-        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        sistem.dosya_kilidi(f)
     except OSError:
         f.close()
         return None

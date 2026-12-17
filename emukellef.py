@@ -755,6 +755,93 @@ def asgari_destek(ctx, mid, ay, yil, iptal=lambda: False):
         return _sonuc(sorgu, kapsam, "hata", str(e))
 
 
+# ================================================================ SGK işe giriş / işten çıkış bildirgeleri (kullanıcı isteği 17.12.2026)
+# Ekran: emukellef/yonetim/ise_giris_cikis_listele ("İşe Giriş Çıkış > Evrakları Listele"). E-Mükellef bildirgeleri SGK'dan haftada bir
+# KENDİSİ sorgular; program yalnız bu listeyi okur ve PDF'leri indirir. "Toplu Sorgula" (ise_giris_cikis_toplu: SGK'ya yeni sorgu) ve
+# mail/SMS/WhatsApp/bildirim gönderme ekranları ASLA çağrılmaz. Ay filtresi giriş/ayrılış tarihine göredir. Ayrıntı: KESIF_NOTLARI.md.
+GIRIS_CIKIS = "SGK İşe Giriş / İşten Çıkış Bildirgeleri"
+GIRIS_CIKIS_SAYFA = "ise_giris_cikis_listele"
+GIRIS_CIKIS_KOLON = ["Ay", "Şube", "İşe giriş", "İşten çıkış"]       # sonuç dosyasına kişi verisi YAZILMAZ (yalnız adetler)
+GIRIS_CIKIS_TURLERI = {"işe giriş": "İşe Giriş", "işten çıkış": "İşten Çıkış"}
+GIRIS_CIKIS_PARCA = 200                     # bir liste isteğindeki en çok mükellef (sayfanın kendisi ~480'i tek istekte gönderiyor)
+
+
+def _tr_kucuk(s):
+    return str(s or "").replace("İ", "i").replace("I", "ı").lower()
+
+
+def _giris_cikis_satir(h):
+    """DataTables satırı (10 hücre) -> kayıt sözlüğü. Tanınmayan satır ValueError verir (sessizce atlanmaz)."""
+    if not isinstance(h, list) or len(h) < 8:
+        raise ValueError("satır beklenen yapıda değil")
+    kid = re.search(r"value=['\"]?(\d+)", str(h[0]))
+    mid = re.search(r"duzenle=(\d+)", str(h[1]))
+    bag = re.search(r"href=\"([^\"]*goruntule\?[^\"]*)\"", str(h[3]).replace("\\/", "/"))
+    tur = GIRIS_CIKIS_TURLERI.get(_tr_kucuk(_html_metin(h[3])))
+    tarih = _html_metin(h[6])
+    if not (kid and mid and bag and tur and re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", tarih)):
+        raise ValueError(f"satır tanınmadı ({_html_metin(h[3])[:20]} {tarih[:12]})")
+    adres = unescape(bag.group(1))
+    u = urlparse(adres)
+    q = parse_qs(u.query)
+    if f"{u.scheme}://{u.netloc}" != ADRES or u.path != "/emukellef/goruntule" or q.get("filetype") != ["ise_giris_cikis"]:
+        raise ValueError("belge bağlantısı beklenen biçimde değil")
+    return {"id": kid.group(1), "mid": int(mid.group(1)), "unvan": _html_metin(h[1]), "sube": _html_metin(h[2]), "tur": tur,
+            "adres": adres, "vkn": re.sub(r"\D", "", (q.get("vn") or [""])[0]), "tckn": _html_metin(h[4]), "ad": _html_metin(h[5]),
+            "tarih": tarih, "islem_tarihi": _html_metin(h[7]), "indirme": _html_metin(h[9]) if len(h) > 9 else ""}
+
+
+def ise_giris_cikis_liste(ctx, midler, ay, yil, iptal=lambda: False):
+    """Verilen mükelleflerin (E-Mükellef no) giriş/ayrılış tarihi ay/yil olan bildirgeleri -> (kayıtlar, hatalar).
+    Tanınmayan satırlar 'hatalar'a yazılır (kayıt listesine girmez); istek hatası RuntimeError'dır (liste eksik kalmasın)."""
+    kayitlar, hatalar, midler = [], [], [int(m) for m in midler]
+    for i in range(0, len(midler), GIRIS_CIKIS_PARCA):
+        if iptal():
+            raise RuntimeError("iptal edildi; liste eksik")
+        form = [("draw", "1"), ("start", "0"), ("length", "-1"), ("islem_turu", "tumu"), ("ay", f"{ay:02d}"), ("yil", str(yil))]
+        form += [("user_id[]", str(m)) for m in midler[i:i + GIRIS_CIKIS_PARCA]]
+        yol = GIRIS_CIKIS_SAYFA + "/datatable"
+        for h in _tablo_json(_post(ctx, GIRIS_CIKIS_SAYFA, yol, form), yol):
+            try:
+                kayitlar.append(_giris_cikis_satir(h))
+            except ValueError as e:
+                hatalar.append(str(e))
+    istenen = set(midler)
+    yabanci = [k for k in kayitlar if k["mid"] not in istenen]
+    if yabanci:                                     # istenmeyen mükellefin satırı: liste güvenilmez, hiçbiri kullanılmaz
+        raise RuntimeError(f"E-Mükellef istenmeyen {len(yabanci)} mükellef satırı döndürdü; liste kullanılmadı.")
+    kayitlar.sort(key=lambda k: (k["mid"], k["tarih"][6:] + k["tarih"][3:5] + k["tarih"][:2], k["tur"], k["ad"]))
+    return kayitlar, hatalar
+
+
+def giris_cikis_pdf(ctx, kayit):
+    """Bildirgenin PDF'i (bayt). Yalnız E-Mükellef'in kendi görüntüleme adresi; PDF değilse hata."""
+    adres = kayit["adres"]
+    u = urlparse(adres)
+    if f"{u.scheme}://{u.netloc}" != ADRES or u.path != "/emukellef/goruntule":
+        raise RuntimeError("belge adresi E-Mükellef görüntüleme adresi değil")
+    r = _get(ctx, GIRIS_CIKIS_SAYFA, adres)
+    b = r.body()
+    if r.status != 200 or not b.startswith(b"%PDF-"):
+        raise RuntimeError(f"PDF gelmedi (HTTP {r.status})")
+    return b
+
+
+def giris_cikis_ozeti(kayitlar):
+    """Kişisiz özet satırları: [Ay, Şube, İşe giriş adedi, İşten çıkış adedi]."""
+    say = {}
+    for k in kayitlar:
+        a = say.setdefault((k["tarih"][6:] + "-" + k["tarih"][3:5], k["sube"]), [0, 0])
+        a[0 if k["tur"] == "İşe Giriş" else 1] += 1
+    return [[ay, sube, g, c] for (ay, sube), (g, c) in sorted(say.items())]
+
+
+def giris_cikis_aylari(ay, yil):
+    """Tek firma sorgusunda alınan aylar: önceki ay + dönem ayı (bordro karşılaştırmasında önceki ay çıkışları gerekir)."""
+    oa, oy = (ay - 1, yil) if ay > 1 else (12, yil - 1)
+    return [(oa, oy), (ay, yil)]
+
+
 # ================================================================ İthalde ödenen KDV
 def ithalat(ctx, mid, ay, yil):
     sorgu = "İthalde Ödenen KDV"

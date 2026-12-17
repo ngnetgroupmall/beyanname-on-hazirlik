@@ -16,6 +16,9 @@ Kullanım (python -X utf8 komut.py ...):
                                          firmalar sırayla (--firma yoksa programdaki 'sık kullanılan firmalar')
   indir --ay 10 --yil 2026 [--firma <a> <b> ...]
                                          verilen KDV1/KDV2/MUHSGK beyanname + tahakkuklarını indirir (Beyanname Takip de güncellenir)
+  giris-cikis --ay 11 --yil 2026        SGK işe giriş / çıkış bildirgeleri, TÜM mükellefler (E-Mükellef listesi; SGK'ya yeni sorgu yok):
+                                         PDF + aylık Excel -> <Firma>\\Beyannameler\\MUHSGK\\<dönem>\\İşe Giriş Çıkış; toplu Excel -> _Genel
+                                         Tek firma: calistir --sorgu sgk_giris_cikis (önceki ay + dönem ayı; muhsgk-seti içinde)
   aktar --bas 18.11.2026 --bit 25.11.2026 [--yukle] [--indir-yok] [--sgk-yok]
                                          E-Mükellef masaüstü programıyla GİB'den E-Mükellef'e aktarma. Varsayılan YALNIZ LİSTELER;
                                          --yukle gerçekten yükler (tüm firmaların yüklenmemiş evrakları) — yalnız kullanıcı onayıyla.
@@ -52,6 +55,7 @@ KLASOR = Path(__file__).resolve().parent
 if str(KLASOR) not in sys.path:
     sys.path.insert(0, str(KLASOR))
 import ayar  # noqa: E402
+import sistem  # noqa: E402
 
 VERI = ayar.VERI
 KOMUT_KLASORU = Path(os.environ.get("KDV_KOMUT_KLASORU") or (VERI / "komut"))      # ortam değişkeni yalnız testler için
@@ -153,6 +157,13 @@ def k_ac(a):
         yaz("Program zaten açık.")
         yaz(durum_satiri(d))
         return 0
+    if not sistem.WINDOWS:
+        try:
+            sistem.program_baslat(KLASOR)
+        except Exception as e:
+            yaz(f"Program açılamadı: {e}")
+            return 2
+        return _acilis_bekle()
     # başlatıcı: geliştirme bilgisayarında program klasöründe, taşınabilir pakette iki üst klasörde (paket kökü)
     adlar = ("Beyanname On Hazirlik.bat", "KDV On Hazirlik.bat")       # ikincisi: programın eski adıyla kurulmuş paket
     bat = next((k / a for a in adlar for k in (KLASOR, KLASOR.parent.parent) if (k / a).is_file()), None)
@@ -163,6 +174,10 @@ def k_ac(a):
     # 'cmd /c' ile çalışır; .bat programı pythonw + baslat.pyw ile konsolsuz açıp hemen biter.
     subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(bat.parent), creationflags=0x08000000 | 0x00000200,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return _acilis_bekle()
+
+
+def _acilis_bekle():
     son = time.time() + 60
     while time.time() < son:
         time.sleep(1.5)
@@ -176,8 +191,7 @@ def k_ac(a):
 
 
 def _pid_canli(pid):
-    r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True, errors="replace")
-    return f'"{pid}"' in (r.stdout or "")
+    return sistem.surec_canli(pid)
 
 
 def k_bekci_yeniden(a):
@@ -199,7 +213,7 @@ def k_bekci_yeniden(a):
         not_(f"Durum dosyasındaki program pid'i {d.get('pid')} (beklenen {pid}); başka kopya çalışıyor, dokunulmadı.")
         return 2
     time.sleep(3)                                   # program son durum yazımını bitirsin
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    sistem.surec_agacini_oldur(pid)
     son = time.time() + 60
     while _pid_canli(pid) and time.time() < son:
         time.sleep(1)
@@ -245,6 +259,8 @@ def k_yeniden(a):
         if not d or not d["canli"] or d.get("pid") != eski_pid or mesgul(d):
             return 2
         yaz("Program 'yeniden' komutunu tanımadı (eski sürüm); pencere kapatılıyor.")
+        if not sistem.WINDOWS:
+            return 2
         subprocess.run(["taskkill", "/PID", str(eski_pid)], capture_output=True)
     son = time.time() + 60
     while time.time() < son:                       # eski kopya kapanıp kilidi bırakana kadar
@@ -358,6 +374,16 @@ def _sonuc_yaz(k):
             yaz("  Ayrıntı: " + str(x["sonuc_dosyasi"]))
     if k.get("aktar_not"):
         yaz("  " + str(k["aktar_not"]).replace("\n", "\n  "))
+    s = k.get("sonuc")
+    if isinstance(s, dict):                         # giris-cikis
+        yaz(f"  {s.get('mesaj') or ''}")
+        for f in s.get("firmalar") or []:
+            yaz(f"    • {f.get('ad')}: {f.get('giris')} giriş, {f.get('cikis')} çıkış (PDF {f.get('yeni', 0)} yeni, {f.get('ayni', 0)} vardı"
+                + (f", {f['indirilemedi']} İNDİRİLEMEDİ" if f.get("indirilemedi") else "") + ")")
+        if s.get("klasorsuz"):
+            yaz("  Klasörü tanımsız (yalnız toplu Excel): " + ", ".join(s["klasorsuz"]))
+        if s.get("toplu_excel"):
+            yaz(f"  Toplu Excel: {s['toplu_excel']}")
     t = k.get("toplu")
     if isinstance(t, dict):
         yaz(f"  {t.get('baslik')}: {len(t.get('firmalar') or [])} firma")
@@ -369,9 +395,10 @@ def _sonuc_yaz(k):
             yaz("  Atlanan: " + ", ".join(t["atlanan"]))
 
 
-KDV_DISI = ("luca_bordro", "sgk6661", "alindi", "tahsilat", "luca_esmm_satis")   # onhazirlik.KDV_DISI ile aynı (10.12 / 12.12.2026)
-PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / Ödeme-Alındı / GİB tahsilat / e-SMM satış hariç",
-             "muhsgk-seti": "MUHSGK işi: muhsgk, luca_bordro, sgk6661, alindi, luca_kebir, luca_esmm_alis"}
+KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis")   # onhazirlik.KDV_DISI ile aynı
+MUHSGK_SETI = ("muhsgk", "luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "luca_kebir", "luca_esmm_alis")   # onhazirlik HAZIR 'MUHSGK'
+PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / SGK işe giriş-çıkış / Ödeme-Alındı / GİB tahsilat / e-SMM satış hariç",
+             "muhsgk-seti": "MUHSGK işi: " + ", ".join(MUHSGK_SETI)}
 
 
 def sorgu_ac(liste):
@@ -386,7 +413,7 @@ def sorgu_ac(liste):
         if s == "kdv":
             out += [k for k in tum if k not in KDV_DISI]
         elif s == "muhsgk-seti":
-            out += [k for k in ("muhsgk", "luca_bordro", "sgk6661", "alindi", "luca_kebir", "luca_esmm_alis") if k in tum]
+            out += [k for k in MUHSGK_SETI if k in tum]
         else:
             out.append(s)
     return list(dict.fromkeys(out))
@@ -445,6 +472,16 @@ def k_indir(a):
     istek = {"tur": "indir", "ay": a.ay, "yil": a.yil, "firmalar": idler}
     kapsam = "sık kullanılan firmalar" if idler == "sik" else f"{len(idler)} firma"
     return _istek_birak(istek, f"verilen beyanname indirme — {kapsam} — {AYLAR[a.ay - 1]} {a.yil}", a.bekle)
+
+
+def k_giris_cikis(a):
+    """SGK işe giriş / işten çıkış bildirgeleri: programdaki TÜM mükellefler, tek liste isteği (tek firma için: calistir --sorgu
+    sgk_giris_cikis). PDF + aylık Excel klasörü tanımlı firmalara; tüm mükelleflerin listesi _Genel altında toplu Excel."""
+    if not (1 <= a.ay <= 12 and 2020 <= a.yil <= 2100):
+        yaz("Geçersiz dönem.")
+        return 2
+    istek = {"tur": "giris_cikis", "ay": a.ay, "yil": a.yil}
+    return _istek_birak(istek, f"SGK işe giriş / çıkış indirme — tüm mükellefler — {AYLAR[a.ay - 1]} {a.yil}", a.bekle)
 
 
 def k_aktar(a):
@@ -520,7 +557,7 @@ def _istek_birak(istek, aciklama, bekle, aralik=2, luca=False):
     gecici = hedef.with_name(f"istek-{kid}.tmp")
     gecici.write_text(json.dumps(istek, ensure_ascii=False), encoding="utf-8")
     try:
-        os.rename(gecici, hedef)                 # Windows'ta hedef varsa hata verir: bekleyen isteğin üzerine yazılmaz
+        sistem.guvenli_tasi(gecici, hedef)       # hedef varsa hata verir (Linux dahil): bekleyen isteğin üzerine yazılmaz
     except OSError:
         try:
             gecici.unlink()
@@ -675,6 +712,11 @@ def main(argv=None):
             x.add_argument("--pdf", action="store_true")
         x.add_argument("--bekle", type=int, default=4 * 3600)
         x.set_defaults(f=f)
+    x = alt.add_parser("giris-cikis", help="SGK işe giriş / çıkış bildirgeleri, tüm mükellefler (tek firma: calistir --sorgu sgk_giris_cikis)")
+    x.add_argument("--ay", type=int, required=True)
+    x.add_argument("--yil", type=int, required=True)
+    x.add_argument("--bekle", type=int, default=2 * 3600)
+    x.set_defaults(f=k_giris_cikis)
     x = alt.add_parser("aktar")
     x.add_argument("--bas", required=True, help="verilme tarihi başlangıcı gg.aa.yyyy")
     x.add_argument("--bit", required=True, help="verilme tarihi bitişi gg.aa.yyyy")

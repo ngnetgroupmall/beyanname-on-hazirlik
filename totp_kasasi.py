@@ -20,8 +20,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import giris_kasasi
+import sistem
 
-DOSYA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "totp.json"
+DOSYA = sistem.veri_klasoru() / "totp.json"
 OZETLER = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}
 
 

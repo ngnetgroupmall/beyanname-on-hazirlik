@@ -1,0 +1,13 @@
+# Windows'taki sürümlerle aynı (18.12.2026, pip list)
+playwright==1.65.2
+openpyxl==3.1.5
+cryptography==46.0.5
+pillow==12.1.1
+pypdf==6.9.1
+PyPDF2==3.0.1
+pypdfium2==5.6.0
+reportlab==4.4.10
+requests==2.32.5
+xlrd==2.0.2
+lxml==6.0.2
+pytest==9.0.3

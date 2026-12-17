@@ -1,0 +1,13 @@
+[Unit]
+Description=Beyanname On Hazirlik - x11vnc (yalniz 127.0.0.1:5999)
+Requires=boh-xvfb.service
+After=boh-xvfb.service
+
+[Service]
+Environment=DISPLAY=:99 XAUTHORITY=%h/.boh-Xauthority
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/bin/x11vnc -display :99 -auth %h/.boh-Xauthority -localhost -rfbport 5999 -rfbauth %h/.config/boh/vnc.pass -forever -shared -quiet
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
