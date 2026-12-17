@@ -40,22 +40,84 @@ def _normal(s):
             "sorgu_zamani": str(s.get("sorgu_zamani") or "")}
 
 
-def onceki_sonuclar(klasor, yil, ay, gunluk=lambda m: None, gecerli=None):
-    """Dönem klasöründeki kayıtlı sonuç dosyalarının (JSON) içindeki tüm sonuçlar. Klasör açmaz; bozuk dosya/sonuç atlanır."""
+def _vkn(v):
+    return "".join(c for c in str(v or "") if c.isdigit()).lstrip("0")
+
+
+def dosya_kimligi(j):
+    """Sonuç dosyasının firma kimliği -> ('id', E-Mükellef no) | ('vkn', sade VKN) | None (kimliksiz eski dosya)."""
+    try:
+        if j.get("emukellef_id") not in (None, "", 0) and not isinstance(j.get("emukellef_id"), bool):
+            return ("id", int(j["emukellef_id"]))
+    except (TypeError, ValueError):
+        pass
+    return ("vkn", _vkn(j.get("vkn"))) if _vkn(j.get("vkn")) else None
+
+
+def _kimlik_uyar(dosya, kimlik, dosya_vkn=""):
+    """Dosyanın kimliği çağıranın firmasıyla uyuşuyor mu. dosya: dosya_kimligi sonucu; dosya_vkn: dosyada yazılı (sade) VKN.
+    Kimlik alanlarının (VKN, E-Mükellef no) herhangi birinde AÇIK çelişki (iki tarafta da var ve farklı) varsa dosya alınmaz;
+    tek istisna: VKN iki tarafta da var ve AYNI ise E-Mükellef no farkı çelişki sayılmaz (tasfiye: aynı VKN'nin ikinci kaydı).
+    Karşılaştırılamayan alan çelişmez."""
+    if not kimlik or (dosya is None and not dosya_vkn):
+        return True
+    cv = _vkn(kimlik.get("vkn"))
+    if not dosya_vkn and dosya is not None and dosya[0] == "vkn":
+        dosya_vkn = dosya[1]
+    if cv and dosya_vkn:
+        return cv == dosya_vkn                      # açık VKN: aynıysa kabul (E-Mükellef no farklı olsa da), farklıysa ret
+    if dosya is not None and dosya[0] == "id":
+        idler = kimlik.get("emukellef_id")
+        idler = list(idler) if isinstance(idler, (list, tuple, set, frozenset)) else [idler]
+        try:
+            idler = {int(i) for i in idler if i not in (None, "", 0) and not isinstance(i, bool)}
+        except (TypeError, ValueError):
+            return True
+        return not idler or dosya[1] in idler
+    return True
+
+
+def onceki_sonuclar(klasor, yil, ay, gunluk=lambda m: None, gecerli=None, kimlik=None):
+    """Dönem klasöründeki kayıtlı sonuç dosyalarının (JSON) içindeki tüm sonuçlar. Klasör açmaz; bozuk dosya/sonuç atlanır.
+    Aynı klasör iki firmaya tanımlanmışsa sonuçlar KARIŞMAZ: dosyadaki emukellef_id (yoksa vkn) ile süzülür.
+      kimlik = {"emukellef_id": no ya da no listesi, "vkn": …}: çağıranın firması; kimliği bununla çelişen dosya alınmaz
+        (aynı VKN'nin birden çok E-Mükellef kaydı varsa -tasfiye- hepsinin no'su verilir: sonuçları birlikte kalır).
+      kimlik verilmediyse ve dosyalarda birden çok farklı firma kimliği varsa yalnız EN YENİ kimlikli dosyanın firması alınır
+        (sorgudan hemen sonra çağrıldığında bu, az önce kaydedilen firmadır) ve uyarı yazılır.
+      Kimliği olmayan eski dosyalar tek firma varsayımıyla her zaman alınır (geri uyum)."""
     hedef = cikti.firma_klasoru(klasor) / "KDV" / f"{yil}-{ay:02d}" / "01_Kaynaklar" / "E-Mukellef"
     tum = []
     if not hedef.is_dir():
         return tum
+    okunan = []                                     # (dosya adı, kimlik, sonuçlar, oluşturma zamanı, dosyadaki sade VKN)
     for p in sorted(hedef.glob("*E-Mukellef Sorgulari*.json")):
         try:
             j = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(j, dict) or j.get("yil") != yil or j.get("ay") != ay or not isinstance(j.get("sonuclar"), list):
                 continue
-            tum += [n for n in map(_normal, j["sonuclar"]) if n is not None]
-            if gecerli is not None:                 # okunabilen (bu döneme ait) sonuç dosyaları
-                gecerli.append(p.name)
+            sonuclar = [n for n in map(_normal, j["sonuclar"]) if n is not None]
+            okunan.append((p.name, dosya_kimligi(j), sonuclar,
+                           max([zaman({"sorgu_zamani": j.get("olusturma")})] + [zaman(s) for s in sonuclar]), _vkn(j.get("vkn"))))
         except Exception:                           # bozuk dosya birikimi durdurmaz
             gunluk(f"UYARI: eski sonuç dosyası okunamadı, birikime katılmadı: {p.name}")
+    if not kimlik:
+        kimlikler = {(k, v) for _, k, _, _, v in okunan if k is not None}
+        if len(kimlikler) > 1:                      # karışık klasör, çağıran firma bildirmedi: en yeni dosyanın firması
+            en_yeni = max((x for x in okunan if x[1] is not None), key=lambda x: x[3])
+            secilen = en_yeni[1]
+            vkn = en_yeni[4]
+            if not vkn:                             # en yeni dosyada VKN yazmıyor: aynı no'lu öteki dosyalarda TEK bir VKN varsa o
+                ortak = {x[4] for x in okunan if x[1] == secilen and x[4]}
+                vkn = ortak.pop() if len(ortak) == 1 else ""
+            kimlik = {"emukellef_id": secilen[1], "vkn": vkn} if secilen[0] == "id" else {"vkn": secilen[1]}
+    for ad, k, sonuclar, _, dv in okunan:
+        if not _kimlik_uyar(k, kimlik, dv):
+            neden = f"VKN {dv}" if dv and _vkn((kimlik or {}).get("vkn")) and dv != _vkn(kimlik.get("vkn")) else f"{k[0]} {k[1]}"
+            gunluk(f"UYARI: sonuç dosyası başka bir firmaya ait ({neden}), birikime katılmadı: {ad}")
+            continue
+        tum += sonuclar
+        if gecerli is not None:                     # okunabilen (bu döneme ve firmaya ait) sonuç dosyaları
+            gecerli.append(ad)
     return tum
 
 
@@ -122,11 +184,11 @@ def donem_dosyalari(klasor, yil, ay):
     return d
 
 
-def donem_sonuclari(klasor, yil, ay, sira):
+def donem_sonuclari(klasor, yil, ay, sira, kimlik=None):
     """Dönemin kayıtlı sonuçları birleşik (bkz. birlestir) -> (sonuçlar, en son sorgu zamanı 'GG.AA.YYYY SS:DD' ya da '',
-    okunabilen sonuç dosyası sayısı)."""
+    okunabilen sonuç dosyası sayısı). kimlik: bkz. onceki_sonuclar (aynı klasördeki başka firmanın sonuçları katılmaz)."""
     gecerli = []
-    onceki = onceki_sonuclar(klasor, yil, ay, gecerli=gecerli)
+    onceki = onceki_sonuclar(klasor, yil, ay, gecerli=gecerli, kimlik=kimlik)
     if sira:                                        # kaldırılmış sorgunun kaydı 'son sorgu zamanı'nı da belirlemez
         onceki = [s for s in onceki if s["sorgu"] in set(sira)]
     en_son = max((zaman(s) for s in onceki), default=datetime.min)

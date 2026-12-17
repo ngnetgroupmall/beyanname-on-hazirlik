@@ -382,8 +382,24 @@ def _atomik_yaz(yol, metin):
     os.replace(gecici, yol)
 
 
+def kimlik_celiskisi(firma_klasoru, b):
+    """Klasörde KAYITLI firma bilgilerinin numarası, yazılacak bilgilerinkiyle AÇIKÇA çelişiyor mu (ikisi de dolu ve farklı;
+    baştaki sıfır farkı çelişki değildir) -> uyarı metni, yoksa ''. Çelişki: klasör başka bir mükellefe ait olabilir."""
+    eski = oku(firma_klasoru)
+    kimlik = lambda x: x.get("kimlik") if isinstance(x, dict) and isinstance(x.get("kimlik"), dict) else {}
+    ev, yv = (_no(kimlik(x).get("VKN / TCKN")).lstrip("0") for x in (eski, b))
+    if ev and yv and ev != yv:
+        return (f"'{firma_klasoru}' klasöründeki kayıtlı firma bilgileri başka bir numaraya ait (kayıtlı {kimlik(eski).get('VKN / TCKN')}, "
+                f"gelen {kimlik(b).get('VKN / TCKN')}); üzerine yazılmadı. Klasör / firma eşlemesini kontrol edin")
+    return ""
+
+
 def kaydet(firma_klasoru, b, firma_adi=""):
-    """Bilgileri firma klasörüne yazar -> (md yolu, değişenler). 'Kimlik' alt klasörü yoksa açılır (firma klasörü açılmaz)."""
+    """Bilgileri firma klasörüne yazar -> (md yolu, değişenler). 'Kimlik' alt klasörü yoksa açılır (firma klasörü açılmaz).
+    Klasörde başka numaralı (VKN/TCKN) bir firmanın bilgileri kayıtlıysa hiçbir şey yazılmaz (RuntimeError)."""
+    celiski = kimlik_celiskisi(firma_klasoru, b)
+    if celiski:
+        raise RuntimeError(celiski + ".")
     k = klasor(firma_klasoru)
     k.mkdir(exist_ok=True)
     b["degisenler"] = _degisenler(oku(firma_klasoru), b)

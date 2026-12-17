@@ -11,6 +11,7 @@ Tarayıcı varsayılan olarak ARKA PLANDA (penceresiz) çalışır; giriş gerek
 Luca: aynı tarayıcıda ayrı pencere. Luca sorguları (luca_sorgu.py) salt okunurdur; Luca oturumu E-Mükellef'ten bağımsızdır
 (biri düşerse diğerinin sorguları çalışmaya devam eder). Ayrıntı: LUCA_NOTLARI.md.
 """
+import json
 import os
 import queue
 import re
@@ -42,6 +43,7 @@ import takip
 import totp_kasasi
 
 PROFIL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik" / "chrome-profil"
+LUCA_KIMLIK = PROFIL.parent / "luca_hesap_kimlik.json"  # hesap -> Luca müşteri no (gizli değil; iki hesap karışmasın diye)
 
 # Fatura sorguları: anahtar -> (yön, tür)
 FATURA_SORGULARI = {"efatura_gelen": ("gelen", "efatura"), "efatura_giden": ("giden", "efatura"),
@@ -379,7 +381,7 @@ def _arka_plana_al_kilitli(onceki):
 class Isci:
     FORM = "#giris_form_load"                       # E-Mükellef giriş formunun yüklendiği kutu
 
-    def __init__(self, olay_kuyrugu: queue.Queue, profil=None, ad="playwright-isci"):
+    def __init__(self, olay_kuyrugu: queue.Queue, profil=None, ad="playwright-isci", baslat=True):
         self.olaylar = olay_kuyrugu
         self.profil = Path(profil) if profil else PROFIL      # Luca işçi havuzu her işçiye ayrı profil verir (luca_havuz.py)
         self.gorevler = queue.Queue()
@@ -387,7 +389,7 @@ class Isci:
         self.ctx = None
         self.gorunur = False                        # tarayıcı penceresi görünür mü (varsayılan: arka planda)
         self.ekran_disi = False                     # gerçek pencere ama ekranın dışında (Luca için; kullanıcı görmez)
-        self.ekran_disi_tercih = False              # Luca kullanılıyor: tarayıcı (yeniden) açılırken gizli değil ekran dışı açılır
+        self.ekran_disi_tercih = True               # E-Mükellef ve Luca için aynı normal Chrome oturumu
         self._tasinan = set()                       # ekran dışına taşınmış Chrome pencere numaraları (CDP windowId)
         self._on, self._on_zaman = None, 0.0        # Chrome öne geçmeden önce öndeki pencere ve kaydedildiği an (odağı geri vermek için)
         self.oturum = None                          # son bilinen E-Mükellef giriş durumu
@@ -400,8 +402,12 @@ class Isci:
         self._luca_onbellek = {}                    # çalışan koşunun Luca kebiri (_calistir_kaydet her koşuda d'ninkine bağlar)
         self.sira = 0                               # gönderilen görev sayacı (arayüz iş parçacığında artar)
         self.iptal_sira = 0                         # bu sıraya kadar gönderilen görevler iptal edildi
-        self.thread = threading.Thread(target=self._calis, name=ad, daemon=True)
-        self.thread.start()
+        self.luca_hesap = "ana"                     # bu işçinin Luca hesabı (luca_kasasi.HESAPLAR)
+        self.salt_okuma = False                     # True: Luca'ya hiçbir şey yazılmaz (GİB'den Getir, ünvan, UTTS kaydı, komut yazması)
+        self.yan = None                             # ikinci Luca hesabının oturumu (LucaYanOturum; ilk ihtiyaçta açılır)
+        if baslat:
+            self.thread = threading.Thread(target=self._calis, name=ad, daemon=True)
+            self.thread.start()
 
     # ------------------------------------------------------------ arayüzden çağrılanlar
     def gonder(self, gorev, **kw):
@@ -458,6 +464,8 @@ class Isci:
                         if not sessiz:
                             self._olay("gorev_bitti", {"sira": sira, "gorev": gorev})   # hangi görevin bittiği (komut kanalı için)
                             self._olay("calisiyor", False)
+                if self.yan is not None:
+                    self.yan._tarayici_kapat()
                 self._tarayici_kapat()
         except Exception as e:
             self._log(f"HATA: tarayıcı motoru başlatılamadı: {e}")
@@ -587,7 +595,20 @@ class Isci:
         return [p for p in self.ctx.pages if not p.is_closed()] if self.ctx else []
 
     def _durum_bildir(self):
-        self._olay("durum", {"emukellef": self.oturum, "luca": self.luca, "mihsap": self.mihsap, "gorunur": self.gorunur})
+        self._olay("durum", {"emukellef": self.oturum, "luca": self.luca, "mihsap": self.mihsap, "gorunur": self.gorunur,
+                             "luca2": (self.yan.luca if self.yan.ctx is not None else (False if self.yan.luca else self.yan.luca))
+                             if self.yan is not None else None})
+
+    # ---- ikinci Luca hesabı (15.12.2026): ayrı profilde, bu işçinin iş parçacığında çalışan yan oturum
+    def _yan_al(self):
+        if self.yan is None:
+            self.yan = LucaYanOturum(self)
+        self.yan._luca_onbellek = self._luca_onbellek          # aynı koşunun kebir önbelleği
+        return self.yan
+
+    def _luca_hedef(self, f):
+        """Firmanın Luca hesabına göre Luca işini yapacak oturum: ana işçi ya da ikinci hesabın yan oturumu."""
+        return self._yan_al() if (f or {}).get("luca_hesap") == "ikinci" else self
 
     def _luca_kontrol(self):
         """Luca oturumu açık mı: uygulama penceresi var ve salt okunur dönem sorgusu cevap veriyor (oturumu da canlı tutar)."""
@@ -598,11 +619,40 @@ class Isci:
         except Exception:
             return False
 
+    def _luca_kimlik_denetle(self):
+        """İki Luca hesabı karışmasın (15.12.2026): her hesabın Luca menüsündeki müşteri numarası ilk bağlanışta LUCA_KIMLIK'e yazılır;
+        bu oturum öbür hesabın numarasıyla açıksa False (yanlış hesap). Numara okunamazsa None (engellemez)."""
+        try:
+            mid = luca._musteri_id(luca.luca_sayfasi(self.ctx))
+        except Exception:
+            return None
+        try:
+            veri = json.loads(LUCA_KIMLIK.read_text(encoding="utf-8"))
+            veri = veri if isinstance(veri, dict) else {}
+        except (OSError, ValueError):
+            veri = {}
+        diger = "ikinci" if self.luca_hesap == "ana" else "ana"
+        if veri.get(diger) == mid:
+            self._log(f"UYARI: {'Luca ikinci hesap' if self.luca_hesap == 'ikinci' else 'Ana Luca'} oturumu öbür hesapla açılmış "
+                      f"(müşteri no {mid}); bu oturum kullanılmayacak. Doğru hesapla yeniden giriş yapın.")
+            return False
+        if veri.get(self.luca_hesap) != mid:
+            veri[self.luca_hesap] = mid
+            try:
+                LUCA_KIMLIK.parent.mkdir(parents=True, exist_ok=True)
+                LUCA_KIMLIK.write_text(json.dumps(veri), encoding="utf-8")
+            except OSError:
+                pass
+        return True
+
     def _luca_guncelle(self, sessiz=False):
         """Luca durumunu yeniden hesaplar; değiştiyse günlüğe yazar, ilk bağlanışta firma listesini arayüze gönderir."""
         yeni = self._luca_kontrol()
+        if yeni and self.luca is not True and self._luca_kimlik_denetle() is False:
+            yeni = False
         if yeni != self.luca and (yeni or self.luca):          # None -> False (hiç girilmemiş) sessiz geçer
-            self._log("Luca: bağlandı." if yeni else "Luca oturumu kapandı; Luca sorguları için yeniden giriş gerekir.")
+            etiket = "Luca (ikinci hesap)" if self.luca_hesap == "ikinci" else "Luca"
+            self._log(f"{etiket}: bağlandı." if yeni else f"{etiket} oturumu kapandı; Luca sorguları için yeniden giriş gerekir.")
         self.luca = yeni
         if not yeni:
             self.luca_liste_alindi = False          # yeniden girişte (başka hesap olabilir) firma listesi tazelenir
@@ -684,10 +734,19 @@ class Isci:
         degisti = emk != self.oturum
         self.oturum = emk
         self._luca_guncelle(sessiz=sessiz)
+        if self.yan is not None and self.yan.ctx is not None:
+            try:
+                self.yan._luca_guncelle(sessiz=True)
+                self.yan._ekran_disi_denetle()
+            except Exception:
+                pass
         self._ekran_disi_denetle()                  # yedek: ekran dışı pencere ekrana dönmüş / görev çubuğuna çıkmışsa düzeltilir
         self._durum_bildir()
         if not sessiz or degisti:
-            self._log(f"E-Mükellef: {'giriş yapıldı' if emk else 'GİRİŞ GEREKLİ'}")
+            if not emk and emukellef.son_engel:     # giriş sorunu değil: Cloudflare programın isteklerini engelliyor
+                self._log(f"E-Mükellef: ERİŞİM ENGELLİ — {emukellef.son_engel}")
+            else:
+                self._log(f"E-Mükellef: {'giriş yapıldı' if emk else 'GİRİŞ GEREKLİ'}")
         if emk and (not sessiz or not self.liste_alindi):
             try:
                 liste = emukellef.mukellef_listesi(self.ctx)
@@ -828,10 +887,12 @@ class Isci:
             self._log(f"Luca otomatik girişi yapılamadı: {mesaj}")
         self._olay("luca_oto_sonuc", {"durum": durum, "mesaj": mesaj, "durdu": LUCA_OTO["dur"]})
 
-    def _g_luca_giris(self, musteri_no, kullanici, parola, kod=None, gorunur=False):
+    def _g_luca_giris(self, musteri_no, kullanici, parola, kod=None, gorunur=False, hesap="ana"):
         """gorunur=False (27.11.2026): giriş önce arka plandaki (gizli) tarayıcıda denenir — 19.11'deki 'gizli tarayıcıda paket 500'
         bulgusu girişin fill() ile yapılmasından olabilir. Paket açılmazsa sonuçta 'gizli_basarisiz' döner; arayüz görünür pencerede
         yeniden dener. gorunur=True: giriş görünür pencerede yapılır (açık tarayıcı gizliyse kapatılıp görünür açılır)."""
+        if hesap == "ikinci" and self.luca_hesap != "ikinci":       # ikinci hesap: yan oturumda (ayrı profil)
+            return self._yan_al()._g_luca_giris(musteri_no, kullanici, parola, kod=kod, gorunur=gorunur)
         gizli = (musteri_no, kullanici, parola, kod)
         asama = "tarayıcı"
         try:
@@ -910,8 +971,14 @@ class Isci:
                 self._olay("giris_sonuc", {"durum": "tamam"})
                 self._g_giris_kontrol()
                 return
+            if emukellef.son_engel:                 # Cloudflare engeli: giriş sayfası 30 sn beklenip "zaman aşımı" denmesin
+                self._olay("giris_sonuc", {"durum": "hata", "mesaj": emukellef.son_engel})
+                return
             sayfa = self._giris_sayfa()
-            sayfa.goto(emukellef.YONETIM + "giris", timeout=60_000)
+            yanit = sayfa.goto(emukellef.YONETIM + "giris", timeout=60_000)
+            if yanit and emukellef._bot_engeli_mi(yanit):
+                self._olay("giris_sonuc", {"durum": "hata", "mesaj": emukellef.ENGEL_MESAJI})
+                return
             self._olay("giris_formu", {"captcha": self._captcha_al(sayfa), "mesaj": mesaj})
         except Exception as e:
             self._olay("giris_sonuc", {"durum": "hata", "mesaj": f"Giriş sayfası açılamadı: {str(e).splitlines()[0]}"})
@@ -1017,6 +1084,8 @@ class Isci:
                     if not emukellef._giris_sayfasi_mi(sayfa.url):
                         if emukellef.oturum_var_mi(self.ctx, zaman_asimi=15_000):
                             return "tamam", ""
+                        if emukellef.son_engel:     # giriş olmuş olabilir ama program E-Mükellef'e erişemiyor
+                            return "belirsiz", emukellef.son_engel
                         continue
                     d = sayfa.evaluate(self._FORM_DURUMU, self.FORM)
                 except Exception:
@@ -1033,6 +1102,10 @@ class Isci:
                     return "hata", uyarilar[-1]
             if emukellef.oturum_var_mi(self.ctx, zaman_asimi=15_000):
                 return "tamam", ""
+            engel = emukellef.son_engel             # oturum_tani son_engel'i değiştirmez; yine de önce alınır
+            self._olay("ayrinti", "E-Mükellef giriş tanısı: " + emukellef.oturum_tani(self.ctx))
+            if engel:
+                return "belirsiz", engel
             if not yanit_geldi:
                 return "belirsiz", "E-Mükellef yanıt vermedi."
             return "belirsiz", uyarilar[-1] if uyarilar else "Sonuç anlaşılamadı. 'Tarayıcıda elle giriş' ile deneyin."
@@ -1286,6 +1359,9 @@ class Isci:
         Aynı firma/dönem/tür için sonuç 20 dk saklanır: otomatik tekrar denemeleri getirmeyi yeniden BAŞLATMAZ (kısmi kayıttan
         sonra üst üste getirme olmasın; önbellekten dönen sonuçta "onbellek": True). Ek alanlar (11.12.2026): "eksik" (getirilmeyen
         ya da atlanan aralık var), "yeni" (bu getirmede eklenen). bitis: time.monotonic() son tarihi (tüm çağrılara ortak süre)."""
+        if self.salt_okuma:
+            return {"not": "İkinci Luca hesabında GİB'den Getir yapılmadı (yalnız okuma; liste Luca'da olanla sınırlı).",
+                    "sorun": False, "tam": False, "eksik": True, "yeni": 0}
         onbellek = self.__dict__.setdefault("_getir_onbellek", {})
         k = (str(sid), yil, ay, ekran_tur)
         e = onbellek.get(k)
@@ -1609,12 +1685,15 @@ class Isci:
         sid = str(f.get("luca_sirket_id") or "").strip()
         if not sid:
             return emukellef.calistirilmadi(ad, "Bu firma için Luca firması tanımlı değil (Başlat'ta sorulur).")
+        if self.salt_okuma and anahtar == "luca_utts":
+            return emukellef.calistirilmadi(ad, "İkinci Luca hesabında UTTS sorgusu çalıştırılmaz (GİB'den getirip Luca'ya kaydeder; "
+                                                "bu hesapta şimdilik yalnız okuma).")
         pg = luca.luca_sayfasi(self.ctx)
         if pg is None or pg.frame(name="frm4") is None:
             raise LucaOturumYok("Luca penceresi açık değil")
         ae = anahtar in ("luca_ae_alis", "luca_ae_satis")
         esmm = anahtar in luca_sorgu.ESMM_SORGULARI
-        getir_acik = (secim or {}).get("ae_getir", True) is not False
+        getir_acik = (secim or {}).get("ae_getir", True) is not False and not self.salt_okuma
         getir = None
         try:
             if ae and getir_acik:
@@ -1673,7 +1752,7 @@ class Isci:
         if anahtar == "mihsap_ent":
             return mihsap_masaustu.calistir(self.p, f, ay, yil, self._log, self._iptal_mi)
         if anahtar in LUCA_SORGULARI:
-            return self._luca_sorgu(anahtar, f, ay, yil, dosyalar, secim)
+            return self._luca_hedef(f)._luca_sorgu(anahtar, f, ay, yil, dosyalar, secim)
         if anahtar in MIHSAP_SORGULARI:
             return mihsap.calistir(anahtar, self.ctx, f, ay, yil, self._log, self._iptal_mi)
         ctx, mid, iptal = self.ctx, f["emukellef_id"], self._iptal_mi
@@ -1765,7 +1844,8 @@ class Isci:
                                        bilgi=bilgi)
             if s["durum"] == "hata" and bilgi.get("gib_yetki_yok") and not iptal():
                 # GİB bu mükellef için müşavire sorgu izni vermiyor (kalıcı): belgeler Luca Akıllı Entegrasyon'dan alınır
-                s = self._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"], isle.sayac)
+                s = self._luca_hedef(f)._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"],
+                                                            isle.sayac)
             if dokum_kayitlari is not None:
                 onceki = dokum_kayitlari.get(anahtar) or []
                 if s["durum"] != "hata" or len(kayitlar) >= len(onceki):
@@ -1793,19 +1873,25 @@ class Isci:
                                 cikti.donem_klasoru(f["klasor"], yil, ay, gunluk=self._log), secilmeyen, ek)
         return cikti.ozet_kaydet(f["klasor"], yil, ay, f["ad"], metin, self._log)
 
-    def _hazir_mi(self, anahtarlar):
+    def _hazir_mi(self, anahtarlar, luca_hesap="ana"):
         """Çalışacak sorguların hizmetlerine göre giriş denetimi -> {'emukellef': engel|None, 'luca': engel|None}.
-        Gereken hizmetlerin HİÇBİRİNE giriş yoksa hata verir; biri eksikse yalnız onun sorguları çalıştırılmaz."""
+        Gereken hizmetlerin HİÇBİRİNE giriş yoksa hata verir; biri eksikse yalnız onun sorguları çalıştırılmaz.
+        luca_hesap='ikinci': Luca denetimi ikinci hesabın yan oturumunda yapılır (ana tarayıcı Luca için açılmaz)."""
         gerek = {hizmet(k) for k in anahtarlar}
-        if gerek - {"mihsap_md"} and not self._acik_mi():     # yalnız Mihsap Desktop sorgusu: Chrome gerekmez
+        ana_gerek = gerek - {"mihsap_md"} - ({"luca"} if luca_hesap == "ikinci" else set())
+        if ana_gerek and not self._acik_mi():       # yalnız Mihsap Desktop sorgusu: Chrome gerekmez
             self._tarayici_baslat(False)
             self._log("Tarayıcı arka planda açıldı.")
         engel = bos_engel()
         if "emukellef" in gerek:
             self.oturum = emukellef.oturum_var_mi(self.ctx)
             if not self.oturum:
-                engel["emukellef"] = "E-Mükellef'e giriş yapılmamış"
-        if "luca" in gerek and not self._luca_guncelle():
+                engel["emukellef"] = emukellef.son_engel or "E-Mükellef'e giriş yapılmamış"
+        if "luca" in gerek and luca_hesap == "ikinci":
+            yan = self._yan_al()
+            if yan.ctx is None or not yan._luca_guncelle():
+                engel["luca"] = "Luca ikinci hesabına giriş yapılmamış"
+        elif "luca" in gerek and not self._luca_guncelle():
             engel["luca"] = "Luca'ya giriş yapılmamış"
         if "mihsap" in gerek:
             engel["mihsap"] = self._mihsap_hazir()
@@ -1813,7 +1899,10 @@ class Isci:
             engel["mihsap_md"] = mihsap_masaustu.hazirla(self._log, yeniden=bool(ayar.ayarlari_oku().get("mihsap_md_yeniden")))
         self._durum_bildir()
         if gerek and all(engel[h] for h in gerek):
-            raise RuntimeError(" / ".join(engel[h] for h in sorted(gerek)) + ". Giriş yapıp tekrar Başlat'a basın.")
+            mesaj = " / ".join(engel[h] for h in sorted(gerek))
+            if engel.get("emukellef") == emukellef.ENGEL_MESAJI:
+                raise RuntimeError(mesaj)
+            raise RuntimeError(mesaj + ". Giriş yapıp tekrar Başlat'a basın.")
         for h in sorted(gerek):
             if engel[h]:
                 self._log(f"UYARI: {engel[h]}; bu hizmetin sorguları çalıştırılmayacak.")
@@ -1821,6 +1910,12 @@ class Isci:
 
     def _g_luca_islem(self, istek):
         """komut.py luca: Claude'un Luca'daki işi (bkz. luca_islem.py). Sonuç 'luca_islem_sonuc' olayıyla döner."""
+        if istek.get("hesap") == "ikinci" and self.luca_hesap != "ikinci":
+            if istek.get("yazma") or istek.get("robot") or istek.get("islem") not in ("durum", "ekran"):     # arayüz denetiminin yedeği
+                self._olay("luca_islem_sonuc", {"id": istek.get("id"), "ozet": {"durum": "hata",
+                           "hata": "ikinci Luca hesabında yalnız okuma işleri (durum, ekran) yapılır; yazma, robot, js ve betik kapalı"}})
+                return
+            return self._yan_al()._g_luca_islem(istek)
         try:
             if self.ctx is None or luca.luca_sayfasi(self.ctx) is None:
                 raise luca.LucaHatasi("Luca penceresi açık değil (Luca girişi gerekiyor)")
@@ -1843,7 +1938,7 @@ class Isci:
         secilen = [(k, ad) for k, ad in SORGULAR if secim.get(k)]
         if any(hizmet(k) == "emukellef" for k, _ in secilen) and not f.get("emukellef_id"):
             raise RuntimeError(f"{f['ad']} için firmalar.json'da emukellef_id yok.")
-        engel = self._hazir_mi([k for k, _ in secilen])
+        engel = self._hazir_mi([k for k, _ in secilen], f.get("luca_hesap") or "ana")
         self.son = None                             # yarım kalan önceki çalıştırma artık tekrar edilemez
         self._calistir_kaydet({"secim": secim, "secilen": secilen, "sonuclar": [None] * len(secilen), "deneme": [0] * len(secilen),
                                "dokum_kayitlari": {}, "dosyalar": [], "engel": engel}, list(range(len(secilen))))
@@ -1876,7 +1971,7 @@ class Isci:
             self.oturum = emukellef.oturum_var_mi(self.ctx)
             self._durum_bildir()
             if not self.oturum:
-                raise RuntimeError("E-Mükellef'e giriş yapılmamış. Giriş yapıp düğmeye yeniden basın.")
+                raise RuntimeError(emukellef.son_engel or "E-Mükellef'e giriş yapılmamış. Giriş yapıp düğmeye yeniden basın.")
             s, belgeler = emukellef.verilen_beyanname(self.ctx, f["emukellef_id"], ay, yil, iptal=self._iptal_mi)
             yabanci = self._yabanci_vkn(f, belgeler)
             if yabanci:                             # başka mükellefin belgesi geldiyse hiçbiri kaydedilmez
@@ -1916,6 +2011,8 @@ class Isci:
         """Firma bilgilerini alıp kaydeder; hata vermez -> sonuç sözlüğü (arayüze 'firma_bilgi_bitti' ile gider)."""
         bilgi = {"firma": f["ad"], "klasor": f["klasor"], "durum": "hata", "mesaj": "", "yol": None, "degisenler": [], "otomatik": otomatik}
         try:
+            if f.get("vkn_uyusmazligi"):            # kayıtlı eşleme başka mükellefe ait olabilir: klasöre hiçbir şey yazılmaz
+                raise RuntimeError(f"VKN uyuşmazlığı ({f['vkn_uyusmazligi']}): firma bilgileri güncellenmedi, klasöre yazılmadı.")
             cikti.firma_klasoru(f["klasor"])        # klasör yoksa en başta dur
             if not f.get("emukellef_id"):
                 raise RuntimeError(f"{f['ad']} için firmalar.json'da emukellef_id yok.")
@@ -1926,7 +2023,7 @@ class Isci:
                 self.oturum = emukellef.oturum_var_mi(self.ctx)
                 self._durum_bildir()
                 if not self.oturum:
-                    raise RuntimeError("E-Mükellef'e giriş yapılmamış. Giriş yapıp yeniden deneyin.")
+                    raise RuntimeError(emukellef.son_engel or "E-Mükellef'e giriş yapılmamış. Giriş yapıp yeniden deneyin.")
             self._log("E-Mükellef: GİB'den sorgulanıyor (vergi dairesi, vergi türleri, e-defter, NACE, ortak/yönetici, sicil)…")
             b = firma_bilgi.topla(self.ctx, f["emukellef_id"], beklenen_vkn=f.get("vkn", ""), iptal=self._iptal_mi)
             fv = re.sub(r"\D", "", str(f.get("vkn") or ""))
@@ -1970,6 +2067,8 @@ class Isci:
     def _g_kdv_kar_raporu(self, firma, ay, yil):
         """Luca'dan ayın mizanı, dönem başından mizan ve Defteri Kebir indirilir (dosyalar firma klasörüne kaydedilir), KDV ve
         kâr/zarar durumu hesaplanır (kdv_kar.py). Sonuç ("kdvkar_bitti", {...}) olayıyla arayüze gider; ekranda gösterilir."""
+        if (firma or {}).get("luca_hesap") == "ikinci" and self.luca_hesap != "ikinci":
+            return self._yan_al()._g_kdv_kar_raporu(firma, ay, yil)
         f, donem = firma, f"{cikti.AYLAR[ay - 1]} {yil}"
         bilgi = {"firma": f["ad"], "klasor": f["klasor"], "ay": ay, "yil": yil, "donem": donem, "durum": "hata", "mesaj": "", "rapor": None}
         self._log(f"===== {f['ad']} — {donem}: KDV ve kâr/zarar raporu =====")
@@ -2096,7 +2195,7 @@ class Isci:
         f, ay, yil = d["secim"]["firma"], d["secim"]["ay"], d["secim"]["yil"]
         ne = f"{len(hedef)} sorgu tekrar deneniyor" if hedef else "dosya kaydı yeniden deneniyor"
         self._log(f"===== {f['ad']} — {cikti.AYLAR[ay - 1]} {yil}: {ne} =====")
-        d["engel"] = self._hazir_mi([d["secilen"][i][0] for i in hedef]) if hedef else bos_engel()
+        d["engel"] = self._hazir_mi([d["secilen"][i][0] for i in hedef], f.get("luca_hesap") or "ana") if hedef else bos_engel()
         for i in hedef:
             d["deneme"][i] = 0
         self._calistir_kaydet(d, hedef)
@@ -2134,12 +2233,13 @@ class Isci:
             except emukellef.OturumYok as e:
                 self._log(f"HATA: {e}")
                 deneme[i] -= 1                      # tamamlanmayan deneme sayılmaz
+                neden = "E-Mükellef erişimi engellendi (Cloudflare)" if isinstance(e, emukellef.ErisimEngeli) else "E-Mükellef oturumu düştü"
                 if sonuclar[i] is None or sonuclar[i]["durum"] == "calistirilmadi":
-                    sonuclar[i] = emukellef.calistirilmadi(ad, "E-Mükellef oturumu düştü")
+                    sonuclar[i] = emukellef.calistirilmadi(ad, neden)
                 bildir(i, sonuclar[i]["durum"])
                 self.oturum = False
                 self._durum_bildir()
-                engel["emukellef"] = "E-Mükellef oturumu düştü"     # yalnız E-Mükellef sorguları durur; Luca sürer
+                engel["emukellef"] = neden          # yalnız E-Mükellef sorguları durur; Luca sürer
                 dusen.append(engel["emukellef"])
                 return None
             except LucaOturumYok as e:
@@ -2148,7 +2248,7 @@ class Isci:
                 if sonuclar[i] is None or sonuclar[i]["durum"] == "calistirilmadi":
                     sonuclar[i] = emukellef.calistirilmadi(ad, "Luca oturumu düştü")
                 bildir(i, sonuclar[i]["durum"])
-                self.luca = False
+                self._luca_hedef(f).luca = False
                 self._durum_bildir()
                 engel["luca"] = "Luca oturumu düştü"
                 dusen.append(engel["luca"])
@@ -2310,3 +2410,42 @@ class Isci:
                       "eksik": sayim["hata"] + sayim["calistirilmadi"] + len(yazma)})
         self.son = d
         self._olay("bitti", bitis)
+
+
+class LucaYanOturum(Isci):
+    """İkinci Luca hesabının oturumu (15.12.2026, kullanıcı isteği). Kendi iş parçacığı YOKTUR: ana işçinin iş parçacığında, onun
+    sync_playwright'ıyla, ayrı kalıcı profilde (chrome-profil-luca-ikinci) çalışır; Luca yöntemleri self.ctx kullandığından Isci'ninkiler
+    aynen geçerlidir. İptal ana işçiyle ortaktır. Otomatik giriş yoktur (kullanıcı kodu her girişte yazar); salt okunurdur
+    (GİB'den Getir, ünvan yazma, UTTS kaydı, komut yazması kapalı). Olaylar ana işçinin kuyruğuna hesap bilgisiyle gider."""
+
+    def __init__(self, ana):
+        super().__init__(ana.olaylar, profil=PROFIL.parent / "chrome-profil-luca-ikinci", baslat=False)
+        self.ana = ana
+        self.p = ana.p
+        self.iptal_istendi = ana.iptal_istendi
+        self.luca_hesap = "ikinci"
+        self.salt_okuma = True
+        self.ekran_disi_tercih = True               # Luca gizli (headless) tarayıcıda açılmıyor: hep ekran dışı gerçek pencere
+
+    def _olay(self, tur, veri=None):
+        if tur == "durum":                          # durumu ana işçi bildirir (luca2 alanıyla)
+            self.ana._durum_bildir()
+            return
+        if tur == "luca_firmalar":
+            tur = "luca_firmalar_ikinci"
+        elif tur in ("luca_giris_sonuc", "luca_giris_dogrulama") and isinstance(veri, dict):
+            veri = {**veri, "hesap": "ikinci"}
+        self.olaylar.put((tur, veri))
+
+    def _yan_al(self):
+        return self
+
+    def _luca_hedef(self, f):
+        return self
+
+    def _luca_oto_oturum(self):
+        raise GirisYapilamadi("ikinci Luca hesabında otomatik giriş yok; programdan 'Luca girişi (ikinci hesap)' ile girin")
+
+    def _g_luca_oto_giris(self):
+        raise GirisYapilamadi("ikinci Luca hesabında otomatik giriş yok")
+

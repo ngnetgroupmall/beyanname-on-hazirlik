@@ -10,6 +10,7 @@ import time
 from datetime import date, datetime
 
 import emukellef
+import kdv_kar
 import luca
 
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
@@ -48,12 +49,11 @@ def _tl(v):
 
 
 def _sayi(v):
+    """Tutar hücresi -> float; boş / okunamayan 0. Kural kdv_kar.sayi_coz ile ortaktır (mizan ve KDV raporu aynı sayıyı okusun)."""
     if isinstance(v, (int, float)):
         return float(v)
-    try:
-        return float(str(v).replace(".", "").replace(",", ".")) if v not in (None, "", " ") else 0.0
-    except ValueError:
-        return 0.0
+    x = kdv_kar.sayi_coz(v)
+    return float(x) if x is not None else 0.0
 
 
 def _tarih(v):

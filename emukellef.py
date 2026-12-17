@@ -1,5 +1,5 @@
 """E-Mükellef sorguları (salt okunur; e-arşiv toplu sorgu, GİB'deki faturayı E-Mükellef'e alır).
-Tarayıcının oturum çereziyle doğrudan HTTP isteği atar.
+Sorgular giriş yapılan Chrome sekmesinden, aynı siteyle sınırlı olarak gönderilir.
 
 Her sorgu fonksiyonu bir sözlük döner:
     {sorgu, kapsam, durum: "veri" | "kayit_yok" | "hata" | "calistirilmadi", mesaj, kolonlar, satirlar, toplam, sorgu_zamani}
@@ -40,6 +40,21 @@ ISTEK_ARASI_SN = 0.3
 
 class OturumYok(Exception):
     """E-Mükellef oturumu yok veya düşmüş."""
+
+
+class ErisimEngeli(OturumYok):
+    """E-Mükellef'in önündeki Cloudflare koruması programın isteğini engelledi (HTTP 403; giriş sorunu değil).
+    OturumYok'un alt sınıfıdır: mevcut 'except OturumYok: raise' yolları onu da durdurmadan yukarı iletir ve
+    yalnız E-Mükellef sorguları durur (Luca sürer). Bu koruma ATLATILMAZ; kullanıcıya gerçek neden gösterilir (17.12.2026)."""
+
+
+ENGEL_MESAJI = ("E-Mükellef erişimi reddetti (HTTP 403). ‘Tarayıcıda elle giriş yap’ ile Chrome'u açın. "
+                "Varsa site doğrulamasını tamamlayıp giriş yapın ve pencereyi açık bırakın. "
+                "Engel sürerse E-Mükellef desteğine başvurun.")
+
+# Son oturum denetiminde (oturum_var_mi) Cloudflare engeli görüldüyse ENGEL_MESAJI, görülmediyse None.
+# Ana ve yan (Luca) işçi aynı iş parçacığında çalışır; tek bir modül değişkeni yeterlidir.
+son_engel = None
 
 
 # ================================================================ genel yardımcılar
@@ -115,11 +130,74 @@ def _oturum_kontrol(yanit):
         raise OturumYok("E-Mükellef oturumu yok veya düşmüş; tarayıcıda giriş yapın.")
 
 
+def _bot_engeli_mi(r):
+    """Yanıt Cloudflare engeli mi: 403 + 'cf-mitigated: challenge' (bot doğrulaması) ya da Cloudflare sunucusunun 403'ü."""
+    if r.status != 403:
+        return False
+    h = r.headers
+    return h.get("cf-mitigated", "").lower() == "challenge" or "cloudflare" in h.get("server", "").lower()
+
+
+class _Yanit:
+    def __init__(self, veri):
+        self.status, self.url, self.headers, icerik = veri
+        self._bayt = base64.b64decode(icerik)
+
+    def body(self):
+        return self._bayt
+
+    def text(self):
+        return self._bayt.decode("utf-8-sig", errors="replace")
+
+    def json(self):
+        return json.loads(self._bayt)
+
+
+def _sekme(ctx, timeout):
+    """Başka hizmetlerin sekmelerine dokunma. İlk açılışta sitenin yönlendirmesini izle."""
+    for pg in ctx.pages:
+        if pg.url.startswith(ADRES + "/"):
+            return pg
+    pg = next((t for t in ctx.pages if t.url == "about:blank"), None) or ctx.new_page()
+    r = pg.goto(YONETIM + "dashboard", wait_until="domcontentloaded", timeout=timeout)
+    if r and _bot_engeli_mi(r):
+        raise ErisimEngeli(ENGEL_MESAJI)
+    if not pg.url.startswith(ADRES + "/"):
+        raise OturumYok("E-Mükellef sekmesi açılamadı.")
+    return pg
+
+
+def _tarayici_istegi(ctx, adres, *, timeout, headers=None, data=None):
+    """Chrome çerezleri kendisi yönetir. PDF ve ZIP yanıtlarını da bayt olarak koru."""
+    pg = _sekme(ctx, timeout)
+    baslik = dict(headers or {})
+    kaynak = baslik.pop("Referer", None)
+    baslik.pop("Origin", None)
+    veri = pg.evaluate("""async ([site, url, headers, referrer, body, timeout]) => {
+        if (location.origin !== site || new URL(url).origin !== site)
+            throw Error("E-Mükellef dışına istek gönderilemez.");
+        const r = await fetch(url, {method: body === null ? "GET" : "POST",
+            mode: "same-origin", cache: "no-store", headers, referrer: referrer || undefined,
+            body, signal: AbortSignal.timeout(timeout)});
+        const blob = await r.blob();
+        const data = await new Promise((resolve, reject) => {
+            const f = new FileReader();
+            f.onload = () => resolve(f.result.split(",")[1]);
+            f.onerror = () => reject(f.error);
+            f.readAsDataURL(blob);
+        });
+        return [r.status, r.url, Object.fromEntries(r.headers), data];
+    }""", [ADRES, adres, baslik, kaynak, data, timeout])
+    return _Yanit(veri)
+
+
 def _istek(fn, *a, **kw):
-    """Kısa bekleme + 429/5xx için sınırlı tekrar."""
+    """Kısa bekleme + 429/5xx için sınırlı tekrar. Cloudflare engelinde tekrar denenmez: ErisimEngeli."""
     for deneme in range(3):
         time.sleep(ISTEK_ARASI_SN)
         r = fn(*a, **kw)
+        if _bot_engeli_mi(r):
+            raise ErisimEngeli(ENGEL_MESAJI)
         if r.status == 429 or r.status >= 500:
             time.sleep(10 * (deneme + 1))
             continue
@@ -130,11 +208,8 @@ def _istek(fn, *a, **kw):
 def _post(ctx, sayfa, yol, form, zaman_asimi=120_000):
     """form: sözlük veya (ad, değer) listesi (tekrarlı alanlar için)."""
     adres = yol if yol.startswith("http") else YONETIM + yol       # panel dışındaki (ajax/…) adresler tam yazılır
-    if isinstance(form, list):
-        r = _istek(ctx.request.post, adres, data=urlencode(form), timeout=zaman_asimi,
-                   headers={**_baslik(sayfa), "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
-    else:
-        r = _istek(ctx.request.post, adres, form=form, headers=_baslik(sayfa), timeout=zaman_asimi)
+    r = _istek(_tarayici_istegi, ctx, adres, data=urlencode(form, doseq=True), timeout=zaman_asimi,
+               headers={**_baslik(sayfa), "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
     _oturum_kontrol(r)
     if r.status != 200:
         raise RuntimeError(f"{yol}: HTTP {r.status}")
@@ -142,7 +217,7 @@ def _post(ctx, sayfa, yol, form, zaman_asimi=120_000):
 
 
 def _get(ctx, sayfa, yol, zaman_asimi=120_000):
-    r = _istek(ctx.request.get, YONETIM + yol if not yol.startswith("http") else yol, headers=_baslik(sayfa), timeout=zaman_asimi)
+    r = _istek(_tarayici_istegi, ctx, YONETIM + yol if not yol.startswith("http") else yol, headers=_baslik(sayfa), timeout=zaman_asimi)
     _oturum_kontrol(r)
     return r
 
@@ -253,14 +328,37 @@ def _sonraki_ay(ay, yil):
 
 
 def oturum_var_mi(ctx, zaman_asimi=60_000):
-    """Kimlik isteyen sayfaya sorar (yalnız sayfa adresine bakmak yetmez)."""
+    """Kimlik isteyen sayfaya sorar (yalnız sayfa adresine bakmak yetmez).
+    Cloudflare engeli görülürse False döner ve son_engel'e ENGEL_MESAJI yazılır (oturum açık olsa bile program sorgu yapamaz)."""
+    global son_engel
+    son_engel = None
     try:
-        r = ctx.request.get(YONETIM + "dashboard", timeout=zaman_asimi)
+        r = _tarayici_istegi(ctx, YONETIM + "dashboard", timeout=zaman_asimi)
+        if _bot_engeli_mi(r):
+            son_engel = ENGEL_MESAJI
+            return False
         if r.status != 200 or _giris_sayfasi_mi(r.url):
             return False
         return "Yönetim Paneli" in r.text()
+    except ErisimEngeli as e:
+        son_engel = str(e)
+        return False
     except Exception:
         return False
+
+
+def oturum_tani(ctx):
+    """Giriş 'belirsiz' kaldığında tanı için: dashboard yanıtının durumu (giriş bilgisi içermez)."""
+    try:
+        r = _tarayici_istegi(ctx, YONETIM + "dashboard", timeout=15_000)
+        ham = r.text()
+        baslik = re.search(r"<title[^>]*>(.*?)</title>", ham, re.S | re.I)
+        return (f"dashboard: HTTP {r.status}, yol={urlparse(r.url).path}, giriş formu={'var' if 'name=\"kul_adi\"' in ham else 'yok'}, "
+                f"'Yönetim Paneli' metni={'var' if 'Yönetim Paneli' in ham else 'yok'}, "
+                f"başlık={baslik.group(1).strip()[:80] if baslik else '-'}, "
+                f"server={r.headers.get('server', '-')}, cf-mitigated={r.headers.get('cf-mitigated', '-')}")
+    except Exception as e:
+        return f"dashboard denemesi hata: {type(e).__name__}"
 
 
 def odeme_ayi(ay, yil):
@@ -1051,6 +1149,117 @@ def _fatura_sonucu(sorgu, kapsam, kolon_tanimi, tutar_kolonlari, satirlar, sorun
     return _sonuc(sorgu, kapsam, "hata" if (sorunlu or gib_sorun) else "veri", " ".join(notlar), kolonlar, satirlar, toplam)
 
 
+_ETTN_BICIMI = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def _vkn_no_anahtari(vkn, no):
+    """(VKN, belge no) karşılaştırma anahtarı: VKN yalnız rakam (10 hanelide baştaki sıfırsız; 11 haneli TCKN aynen), no büyük harf."""
+    r = re.sub(r"\D", "", str(vkn or ""))
+    return (r if len(r) == 11 else r.lstrip("0")), str(no or "").strip().upper()
+
+
+def _gib_kayit_kimligi(x):
+    """GİB e-fatura sorgu yanıtındaki bir kaydın son listede aranabilecek kimlikleri: (belge no'lar, ETTN'ler).
+    Yanıtın alan adları E-Mükellef'e bağlı ve belgelenmemiş olduğundan ad UYDURULMAZ: belge no, DEĞERİ e-fatura no biçimine
+    (3 karakter + 13 rakam) uyan alanlardan; ETTN, adı 'ettn'/'uuid' içeren ve değeri UUID biçiminde olan alanlardan alınır
+    ('id' aktarım kimliğidir, ETTN sayılmaz). İkisi de boşsa kayıt kimlikle doğrulanamaz (çağıran sayı karşılaştırmasına düşer)."""
+    nolar, ettnler = set(), set()
+    for ad, v in x.items():
+        if not isinstance(v, (str, int)) or isinstance(v, bool):
+            continue
+        t = _html_metin(str(v)).strip()
+        if _EFATURA_BELGE_NO.match(t.upper()):
+            nolar.add(t.upper())
+        elif re.search(r"ettn|uuid", str(ad), re.I) and _ETTN_BICIMI.match(t):
+            ettnler.add(t.lower())
+    return nolar, ettnler
+
+
+_VKN_ALANI = re.compile(r"vkn|tckn|vergi|tax|kimlik|identif", re.I)
+_SATICI_ALANI = re.compile(r"sat[ıi]c|seller|sender|g[oö]nder|supplier", re.I)
+
+
+def _gib_kayit_vknleri(x):
+    """GİB e-fatura sorgu yanıtındaki bir kaydın VKN/TCKN'leri -> (satıcıya ait olduğu ADINDAN anlaşılanlar, öteki VKN alanları).
+    Alan adları belgelenmemiş olduğundan yalnız adı VKN/TCKN/vergi/tax/kimlik içeren ve değeri 9-11 rakam olan alanlar alınır
+    (sayı olarak gelen 10 haneli VKN'nin baştaki sıfırı düşmüş olabilir). Karşılaştırma biçimi: _vkn_no_anahtari."""
+    satici, genel = set(), set()
+    for ad, v in x.items():
+        if not isinstance(v, (str, int)) or isinstance(v, bool) or not _VKN_ALANI.search(str(ad)):
+            continue
+        t = _html_metin(str(v)).strip()
+        if re.fullmatch(r"\d{9,11}", t):
+            (satici if _SATICI_ALANI.search(str(ad)) else genel).add(_vkn_no_anahtari(t, "")[0])
+    return satici, genel
+
+
+def _satir_vkn_uyumu(f, satici, genel):
+    """Liste satırının satıcısı GİB kaydınınkiyle aynı mı -> True / False; karşılaştırılamıyorsa None (çelişki sayılmaz).
+    Kayıtta satıcı alanı adından anlaşılmıyorsa kaydın VKN'lerinden satırın ALICISI çıkarılır, kalanlar satıcı adayıdır
+    (yalnız alıcı VKN'si taşıyan kayıt karşılaştırılamaz)."""
+    sv, av = _vkn_no_anahtari(f.get("Satıcı VKN"), "")[0], _vkn_no_anahtari(f.get("Alıcı VKN"), "")[0]
+    aday = satici or (genel - {av})
+    if not sv or not aday:
+        return None
+    return sv in aday
+
+
+def _efatura_aktarim_dogrula(aktarilan, liste, notlar):
+    """E-Mükellef'e aktarıldığı bildirilen (ya da yanıtı okunamayan) GİB kayıtlarını SON listede kimlikleriyle arar; yalnız sayıya
+    güvenmez (yeni fatura beklenirken listede eski bir fatura varsa sayılar eşit çıkabilir). aktarilan: [(kayıt, yanıt okundu mu)].
+    Eşleme SATIR bazındadır ve bire birdir (bir liste satırı yalnız bir aktarımı doğrular):
+      - kayıtta ETTN varsa aynı satırın ETTN'siyle karşılaştırılır; belge no tutsa da ETTN'si FARKLI satır (aynı numaralı eski
+        fatura) doğrulamaz. Satırın kimliği ETTN biçiminde değilse (karşılaştırılamaz) belge no + satıcı VKN'ye düşülür;
+      - ETTN yoksa belge no + satıcı VKN çifti aranır; satıcısı açıkça farklı satır (başka satıcının aynı numaralı faturası)
+        doğrulamaz; kayıtta satıcı VKN'si yoksa yalnız belge no (yine bire bir).
+    Döner: sorun var mı (True -> sonuç 'hata'; otomatik tekrar gecikmeyi karşılar). Notları notlar'a ekler."""
+    if not aktarilan:
+        return False
+    satirlar = []                                   # (belge no, ETTN ya da None, satır)
+    for f in liste:
+        kimlik = str(f.get("id") or "").strip().lower()
+        satirlar.append((str(f.get("Belge no") or "").strip().upper(), kimlik if _ETTN_BICIMI.match(kimlik) else None, f))
+    kullanilan, bekleyen = set(), []
+    yok, kimliksiz, okunamayan_kimliksiz = [], 0, 0
+    for x, okundu in aktarilan:
+        nolar, ettnler = _gib_kayit_kimligi(x)
+        if not nolar and not ettnler:
+            kimliksiz += 1
+            okunamayan_kimliksiz += not okundu
+        else:
+            bekleyen.append((nolar, ettnler, _gib_kayit_vknleri(x)))
+
+    def esle(kosul):
+        """bekleyen kayıtların her birine, koşulu sağlayan KULLANILMAMIŞ ilk satırı ayırır; eşlenemeyenler bekleyen'de kalır."""
+        kalan = []
+        for b in bekleyen:
+            i = next((i for i, s in enumerate(satirlar) if i not in kullanilan and kosul(b, s)), None)
+            if i is None:
+                kalan.append(b)
+            else:
+                kullanilan.add(i)
+        bekleyen[:] = kalan
+    esle(lambda b, s: s[1] is not None and s[1] in b[1])                                  # 1) aynı satırda ETTN
+    no_uyar = lambda b, s: s[0] in b[0] and not (b[1] and s[1] is not None)               # ETTN'si farklı satır belge no ile doğrulamaz
+    esle(lambda b, s: no_uyar(b, s) and _satir_vkn_uyumu(s[2], *b[2]) is True)            # 2) belge no + satıcı VKN
+    esle(lambda b, s: no_uyar(b, s) and _satir_vkn_uyumu(s[2], *b[2]) is None)            # 3) belge no (satıcı karşılaştırılamıyor)
+    yok = [sorted(nolar)[0] if nolar else sorted(ettnler)[0] for nolar, ettnler, _ in bekleyen]
+    sorun = False
+    if yok:
+        sorun = True
+        notlar.append(f"UYARI: GİB'de görülüp E-Mükellef'e aktarılan {len(yok)} fatura son listede YOK ({', '.join(yok[:5])}"
+                      + (f" … +{len(yok) - 5}" if len(yok) > 5 else "") + "); liste eksik, sorgu tekrarlanmalı.")
+    if kimliksiz:
+        if len(aktarilan) > len(liste):
+            sorun = True
+            notlar.append(f"UYARI: {len(aktarilan)} fatura aktarıldı ama son listede {len(liste)} fatura var; liste eksik, sorgu tekrarlanmalı.")
+        else:
+            notlar.append(f"{kimliksiz} aktarım belge kimliğiyle doğrulanamadı (GİB yanıtında belge no/ETTN alanı yok"
+                          + (f"; {okunamayan_kimliksiz} aktarım yanıtı da okunamadı" if okunamayan_kimliksiz else "")
+                          + "); yalnız fatura sayısı karşılaştırıldı.")
+    return sorun
+
+
 def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, bugun=None, isle=None, bilgi=None):
     """E-arşiv faturaları (gelen/giden): (isteğe bağlı) GİB toplu sorgu -> liste -> her fatura için isle(fa, indir).
     bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı."""
@@ -1058,6 +1267,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
     kapsam = f"Düzenleme ayı {AYLAR[ay - 1]} {yil}"
     sayfa = f"e-arsiv/sorgula/{yon}"
     notlar, gib_sorun = [], False      # GİB sorgusu tam yapılamadıysa sonuç "hata" sayılır (otomatik tekrar denensin)
+    aktarilan = []                     # bu çalıştırmada E-Mükellef'e alındığı bildirilen (satıcı VKN, belge no): son listede aranır
     try:
         if guncelle:
             ref_gun = bugun or date.today()
@@ -1108,6 +1318,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                             if k.get("success"):
                                 yeni += 1
                                 mevcut.add((vkn, no))
+                                aktarilan.append((vkn, no))
                             else:
                                 hatalar.append(f"{no}: {_mesaj(k)[:60]}")
                         if i % 10 == 0:
@@ -1124,6 +1335,20 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                         gib_sorun = True
                         notlar.append(f"{len(hatalar)} gün/belgede GİB hatası: " + "; ".join(hatalar[:5]))
         liste = _earsiv_liste(ctx, mid, ay, yil, yon)
+        if aktarilan:
+            # Aktarım doğrulaması: "alındı" denen her belge son listede (GİB tarihi sonraki aya sarkabildiğinden gerekirse sonraki
+            # ayın listesinde) kimliğiyle aranır; yalnız sayıya güvenilmez. Bulunamayan varsa sonuç hata olur (otomatik tekrar).
+            var = {_vkn_no_anahtari(f["Satıcı VKN"], f["Belge no"]) for f in liste}
+            yok = [a for a in aktarilan if _vkn_no_anahtari(*a) not in var]
+            if yok:
+                s_ay, s_yil = _sonraki_ay(ay, yil)
+                var |= {_vkn_no_anahtari(f["Satıcı VKN"], f["Belge no"]) for f in _earsiv_liste(ctx, mid, s_ay, s_yil, yon)}
+                yok = [a for a in yok if _vkn_no_anahtari(*a) not in var]
+            if yok:
+                gib_sorun = True
+                notlar.append(f"UYARI: GİB'de görülüp E-Mükellef'e alındığı bildirilen {len(yok)} fatura son listede YOK ("
+                              + ", ".join(no for _, no in yok[:5]) + (f" … +{len(yok) - 5}" if len(yok) > 5 else "")
+                              + "); liste eksik, sorgu tekrarlanmalı.")
         disari = [f["Belge no"] for f in liste if not re.search(rf"\.{ay:02d}\.{yil}", f["Düzenleme tarihi"])]
         if disari:
             notlar.append(f"UYARI: {len(disari)} faturanın tarihi dönem dışında görünüyor: {', '.join(disari[:3])}")
@@ -1150,6 +1375,7 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
     kapsam = f"Fatura tarihi {AYLAR[ay - 1]} {yil}"
     sayfa = f"e-fatura/sorgula/{yon}"
     notlar, gib_sorun = [], False
+    aktarilan = []                     # [(GİB kaydı, aktarım yanıtı okundu mu)]: son listede kimlikleriyle aranır
     try:
         if guncelle and not iptal():
             form = {"id": str(mid), "tarih_baslangic": date(yil, ay, 1).strftime("%d.%m.%Y"),
@@ -1158,7 +1384,7 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
             data = j.get("data")
             if j.get("success") and isinstance(data, list):
                 aktar = [x for x in data if isinstance(x, dict) and x.get("id")]   # id dolu = E-Mükellef'te henüz yok
-                yeni, hata = 0, 0
+                yeni, hata, okunamadi = 0, 0, 0
                 for x in aktar:
                     if iptal():
                         gib_sorun = True
@@ -1166,12 +1392,21 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
                         break
                     r = _post(ctx, sayfa, f"e-fatura/sorgula/indir/{yon}", {"id": str(x["id"])})
                     try:
-                        ok = bool(r.json().get("success", True))
+                        yanit = r.json()
+                        ok = bool(yanit.get("success", True)) if isinstance(yanit, dict) else None
                     except Exception:
-                        ok = True          # sayfa yanıtı yalnız hata için kontrol ediyor
-                    yeni += ok
-                    hata += not ok
+                        ok = None          # yanıt JSON değil: başarı SAYILMAZ; belge son listede aranır (aşağıda)
+                    if ok is None:
+                        okunamadi += 1
+                        aktarilan.append((x, False))
+                    elif ok:
+                        yeni += 1
+                        aktarilan.append((x, True))
+                    else:
+                        hata += 1
                 notlar.append(f"GİB sorgusu: {len(data)} fatura görüldü, {yeni} yeni fatura E-Mükellef'e alındı.")
+                if okunamadi:
+                    notlar.append(f"{okunamadi} aktarım yanıtı okunamadı (JSON değil); başarı sayılmadı, son listede arandı.")
                 if hata:
                     gib_sorun = True
                     notlar.append(f"{hata} fatura E-Mükellef'e aktarılamadı.")
@@ -1183,6 +1418,8 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
                     bilgi["gib_yetki_yok"] = _mesaj(j)[:200]
                 notlar.append("GİB sorgusu yapılamadı: " + (_mesaj(j) or "yanıt yok") + " (E-Mükellef'teki mevcut liste kullanıldı).")
         liste = _efatura_liste(ctx, mid, ay, yil, yon)
+        if _efatura_aktarim_dogrula(aktarilan, liste, notlar):
+            gib_sorun = True               # aktarılan belge listede yok: sonuç hata (otomatik tekrar gecikmeyi karşılar)
         if liste:
             gunluk(f"  {sorgu}: {len(liste)} fatura indiriliyor/kaydediliyor…")
 

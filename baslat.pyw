@@ -67,6 +67,9 @@ def calistir():
         uyari = s.get("uyari") or ""
         if s.get("yeniden") and _yeniden_baslat(kilit, s.get("mesaj") or ""):
             return
+        if s.get("durum") == "geri_alinamadi":      # dosyalar karışık sürümde olabilir: ana program ve işçileri BAŞLATILMAZ
+            _kutu(uyari or s.get("mesaj") or "Güncelleme geri alınamadı; program başlatılmadı.", 0x30)
+            return
         if kilit is not None and kilit.closed:      # yeniden başlatılamadı: kilit bu süreçte yeniden alınır
             kilit = guncelle.kilit_al()
             if kilit is None:
@@ -92,4 +95,5 @@ def calistir():
         sys.exit(1)
 
 
-calistir()
+if __name__ == "__main__":
+    calistir()

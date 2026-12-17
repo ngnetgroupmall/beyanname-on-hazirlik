@@ -7,7 +7,7 @@ import luca_havuz as lh
 
 SINIR = [3]
 lh.isci_sayisi = lambda: SINIR[0]
-lh.luca_kasasi.oku = lambda: ("1", "k", "p")
+lh.luca_kasasi.oku = lambda hesap="ana": ("1", "k", "p")
 lh.totp_kasasi.oku = lambda ad: {"sure": 30}
 
 

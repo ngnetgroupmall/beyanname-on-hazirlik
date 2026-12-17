@@ -385,33 +385,54 @@ def _sayi(v):
     return Decimal(str(v)) if isinstance(v, (int, float)) else Decimal(0)
 
 
+def _vkn_anahtar(v):
+    """VKN/TCKN karşılaştırma anahtarı: yalnız rakamlar; 10 haneli VKN'de baştaki sıfırlar atılır (Luca Akıllı Entegrasyon
+    VKN'yi 9 haneli yazabiliyor), 11 haneli TCKN'ye DOKUNULMAZ."""
+    r = re.sub(r"\D", "", str(v or ""))
+    return r if len(r) == 11 else r.lstrip("0")
+
+
 def _luca_belge_karsilastir(baslik, luca_sonuc, emk_sonuclar, emk_kayitlari, karsi_alan):
     """E-Mükellef'ten inen faturalar ile Luca Akıllı Entegrasyon listesini karşılaştırır: önce ETTN, yoksa VKN + belge no.
     emk_sonuclar: o yönün e-fatura VE e-arşiv sorgu sonuçları (seçilmeyen None). Luca listesi iki türü birlikte içerdiğinden
-    ikisi de hatasız bitmişse karşılaştırılır; aksi hâlde nedenini yazar (yoksa Luca'daki belgeler yanlışlıkla "E-Mükellef'te yok" görünür)."""
+    ikisi de hatasız bitmişse karşılaştırılır; aksi hâlde nedenini yazar (yoksa Luca'daki belgeler yanlışlıkla "E-Mükellef'te yok" görünür).
+    Eşleşme kuralı değişmez (ETTN YA DA VKN + no); eşleşen ama kimliği çelişen belgeler ayrıca UYARI satırı olur:
+    aynı VKN + no'da iki taraf ETTN'si dolu ve farklı; aynı ETTN'de belge no ya da VKN farklı."""
     if not _tamam(luca_sonuc):
         return []
     if not emk_sonuclar or not all(_tamam(s) for s in emk_sonuclar):
         return [f"  - {baslik}: E-Mükellef fatura sorguları bu çalıştırmada seçilmediği ya da hatalı olduğu için Luca listesiyle karşılaştırılmadı."]
     luca_ettn, luca_anahtar, luca_satir = set(), set(), {}
+    luca_ettn_anahtar, luca_anahtar_ettn = {}, {}      # uyuşmazlık uyarıları için: ETTN -> (VKN, no); (VKN, no) -> dolu ETTN'ler
     for r in luca_sonuc["satirlar"]:
         r = [_hucre(v) for v in r] + [""] * 10
-        ettn, anahtar = r[9].upper(), (re.sub(r"\D", "", r[2]), r[1].upper())
+        ettn, anahtar = r[9].upper(), (_vkn_anahtar(r[2]), r[1].upper())
         if ettn:
             luca_ettn.add(ettn)
+            luca_ettn_anahtar[ettn] = anahtar
+            luca_anahtar_ettn.setdefault(anahtar, set()).add(ettn)
         luca_anahtar.add(anahtar)
         luca_satir[ettn or anahtar] = r
     emk_ettn, emk_anahtar, lucada_yok = set(), set(), []
+    ettn_farkli, kimlik_farkli = [], []
     for x in emk_kayitlari:
         ettn = str(x.get("ettn") or "").upper()
-        anahtar = (re.sub(r"\D", "", str(x.get(karsi_alan + "_vkn") or "")), str(x.get("no") or "").upper())
+        anahtar = (_vkn_anahtar(x.get(karsi_alan + "_vkn")), str(x.get("no") or "").upper())
         if ettn:
             emk_ettn.add(ettn)
         emk_anahtar.add(anahtar)
         if not ((ettn and ettn in luca_ettn) or anahtar in luca_anahtar):
             lucada_yok.append(x)
+            continue
+        if ettn and ettn in luca_ettn:              # ETTN ile eşleşti: belge no / VKN de aynı mı (boş alan karşılaştırılmaz)
+            lv, ln = luca_ettn_anahtar[ettn]
+            if (ln and anahtar[1] and ln != anahtar[1]) or (lv and anahtar[0] and lv != anahtar[0]):
+                kimlik_farkli.append(f"ETTN {ettn}: E-Mükellef {x.get('no', '')} / VKN {anahtar[0] or '—'}, Luca {ln or '—'} / VKN {lv or '—'}")
+        elif ettn and anahtar[1] and luca_anahtar_ettn.get(anahtar):       # VKN + no ile eşleşti ama iki dolu ETTN farklı
+            ettn_farkli.append(f"{x.get('tarih', '')} {x.get('no', '')} {_hucre(x.get(karsi_alan))[:25]} "
+                               f"(E-Mükellef ETTN {ettn}, Luca ETTN {', '.join(sorted(luca_anahtar_ettn[anahtar]))})")
     emkde_yok = [r for k, r in luca_satir.items()
-                 if not ((r[9].upper() and r[9].upper() in emk_ettn) or (re.sub(r"\D", "", r[2]), r[1].upper()) in emk_anahtar)]
+                 if not ((r[9].upper() and r[9].upper() in emk_ettn) or (_vkn_anahtar(r[2]), r[1].upper()) in emk_anahtar)]
     s = [f"  - {baslik}: E-Mükellef {len(emk_kayitlari)} belge, Luca Akıllı Ent. {len(luca_sonuc['satirlar'])} belge; "
          f"**E-Mükellef'te olup Luca'da olmayan {len(lucada_yok)}**, Luca'da olup E-Mükellef'te olmayan {len(emkde_yok)}."]
     if lucada_yok:
@@ -421,6 +442,11 @@ def _luca_belge_karsilastir(baslik, luca_sonuc, emk_sonuclar, emk_kayitlari, kar
     if emkde_yok:
         s.append("    - E-Mükellef'te olmayanlar: " + "; ".join(f"{r[0]} {r[1]} {r[3][:25]}" for r in emkde_yok[:EN_FAZLA])
                  + (f" … (+{len(emkde_yok) - EN_FAZLA})" if len(emkde_yok) > EN_FAZLA else ""))
+    for ad, liste in (("aynı VKN + belge no, ETTN FARKLI (farklı belge olabilir; eşleşmiş sayıldı, belgeyle doğrula)", ettn_farkli),
+                      ("aynı ETTN, belge no ya da VKN FARKLI (eşleşmiş sayıldı, belgeyle doğrula)", kimlik_farkli)):
+        if liste:
+            s.append(f"    - **UYARI — {ad}: {len(liste)}** — " + "; ".join(liste[:EN_FAZLA])
+                     + (f" … (+{len(liste) - EN_FAZLA})" if len(liste) > EN_FAZLA else ""))
     return s
 
 

@@ -95,6 +95,8 @@ def durum_satiri(d):
         return "Program AÇIK DEĞİL (ya da yanıt vermiyor). Açmak için: komut.py ac"
     g = {True: "giriş yapıldı", False: "GİRİŞ YOK", None: "bilinmiyor"}
     s = f"Program açık ({d.get('saat')}). E-Mükellef: {g.get(d.get('emukellef'), '?')}; Luca: {g.get(d.get('luca'), '?')}"
+    if d.get("luca2") is not None:
+        s += f"; Luca 2. hesap: {g.get(d.get('luca2'), '?')}"
     if d.get("gorunur"):
         s += "; tarayıcı görünür"
     if d.get("pencere"):
@@ -277,7 +279,7 @@ def k_firmalar(a):
     kayit = firma_kayitlari()
     if not a.arama:
         for x in sorted(kayit, key=lambda x: norm(x.get("ad"))):
-            yaz(f"{x.get('ad')} | klasör {x.get('klasor')} | E-Mükellef no {x.get('emukellef_id')} | Luca {'tanımlı' if x.get('luca_sirket_id') else 'TANIMSIZ'}")
+            yaz(f"{x.get('ad')} | klasör {x.get('klasor')} | E-Mükellef no {x.get('emukellef_id')} | Luca {('tanımlı (2. hesap)' if x.get('luca_hesap') == 'ikinci' else 'tanımlı') if x.get('luca_sirket_id') else 'TANIMSIZ'}")
         return 0
     q = norm(" ".join(a.arama)).split()
     tanimli = {int(x["emukellef_id"]): x for x in kayit}
@@ -295,6 +297,15 @@ def k_firmalar(a):
     if not n:
         yaz("Eşleşen mükellef yok.")
     return 0
+
+
+def cikis_kodu(k):
+    """Biten komutun çıkış kodu: 0 = eksiksiz bitti; 1 = hata / reddedildi / eksik / durduruldu. Toplu işte atlanan (klasörü
+    tanımsız vb.) ya da yapılmadan kalan firma da eksik sayılır: otomasyon atlanan firmayı tamamlandı sanmasın."""
+    b = k.get("bitis") if isinstance(k.get("bitis"), dict) else {}
+    tp = k.get("toplu") if isinstance(k.get("toplu"), dict) else {}
+    yarim = b.get("eksik") or b.get("durdu") or tp.get("atlanan") or tp.get("kalan")
+    return 0 if k.get("durum") == "bitti" and not yarim else 1
 
 
 def _sonuc_yaz(k):
@@ -547,8 +558,7 @@ def _istek_birak(istek, aciklama, bekle, aralik=2, luca=False):
                 + (f": {k['neden']}" if k.get("neden") else "") + "…")
         if k.get("durum") in ("bitti", "hata", "reddedildi"):
             _sonuc_yaz(k)
-            b = k.get("bitis") or {}
-            return 0 if k.get("durum") == "bitti" and not b.get("eksik") and not b.get("durdu") else 1
+            return cikis_kodu(k)
     yaz(f"Zaman aşımı ({bekle} sn). " + ("İstek alınmamıştı, geri çekildi." if not alindi and _geri_cek(kid, hedef) else
                                          "Program hâlâ çalışıyor olabilir: komut.py durum (işi YENİDEN BAŞLATMAYIN)"))
     return 3

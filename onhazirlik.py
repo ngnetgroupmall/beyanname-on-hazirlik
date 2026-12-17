@@ -50,6 +50,7 @@ VERI = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KdvOnHazirlik"
 GUNLUK = VERI / "gunluk.txt"
 MUKELLEF_ONBELLEK = VERI / "mukellefler.json"
 LUCA_FIRMA_ONBELLEK = VERI / "luca_firmalar.json"
+LUCA_FIRMA_ONBELLEK2 = VERI / "luca_firmalar_ikinci.json"   # ikinci Luca hesabının (855'li) firma listesi (15.12.2026)
 AYARLAR = VERI / "ayarlar.json"
 KOMUT_KLASORU = VERI / "komut"               # komut.py buraya istek bırakır (Claude eksik veriyi programdan çalıştırır)
 KOMUT_ISTEK, KOMUT_DURUM = KOMUT_KLASORU / "istek.json", KOMUT_KLASORU / "durum.json"
@@ -152,22 +153,30 @@ def _onceki_sadele(birlesik):
     return {"sonuclar": sonuclar, "fatura": fatura}
 
 
-def onceki_durumu(klasor, ay, yil):
+def firma_kimligi(t, tum=()):
+    """birikim.onceki_sonuclar için firma kimliği: E-Mükellef no (aynı VKN'nin öteki kayıtlarıyla birlikte; tasfiye) + VKN."""
+    vkn = vkn_sade(t.get("vkn"))
+    idler = sorted({t["id"]} | {x["id"] for x in tum if vkn and vkn_sade(x.get("vkn")) == vkn})
+    return {"emukellef_id": idler, "vkn": t.get("vkn") or ""}
+
+
+def onceki_durumu(klasor, ay, yil, kimlik=None):
     """Seçilen firma/dönemin önceki indirmeleri (arayüz için sade): sonuclar = sorgu anahtarı -> {durum, kisa, mesaj, kapsam, zaman,
     gun, acil, son_deneme}; kayit (okunabilen sonuç dosyası sayısı), son (en son kayıtlı sorgu zamanı), fatura, ozet, donem_klasoru;
-    dosya (dönem klasöründeki dosya sayısı; yalnız alınmış sonuç yoksa sayılır)."""
+    dosya (dönem klasöründeki dosya sayısı; yalnız alınmış sonuç yoksa sayılır).
+    kimlik (firma_kimligi): aynı klasör başka bir firmaya da tanımlıysa onun sonuç dosyaları katılmaz (bkz. birikim.onceki_sonuclar)."""
     d = birikim.donem_dosyalari(klasor, yil, ay)
     v = {"klasor_var": d["klasor_var"], "donem_var": d["donem_var"], "donem_klasoru": d["donem_klasoru"], "ozet": d["ozet"],
          "beyanname": d["beyanname"], "kayit": 0, "son": "", "sonuclar": {}, "fatura": 0, "dosya": 0}
     if not d["donem_var"]:
         return v
     if d["jsonlar"]:
-        anahtar = d["donem_klasoru"].casefold()
+        anahtar = d["donem_klasoru"].casefold() + ("|" + repr(sorted(kimlik.items())) if kimlik else "")
         k = _ONCEKI_ONBELLEK.get(anahtar)
         if d["imza"] is not None and k is not None and k[0] == d["imza"]:
             ozet = k[1]
         else:
-            birlesik, son, kayit = birikim.donem_sonuclari(klasor, yil, ay, [ad for _, ad in SORGULAR])
+            birlesik, son, kayit = birikim.donem_sonuclari(klasor, yil, ay, [ad for _, ad in SORGULAR], kimlik=kimlik)
             ozet = _onceki_sadele(birlesik) | {"son": son, "kayit": kayit}
             if d["imza"] is not None:
                 _ONCEKI_ONBELLEK.pop(anahtar, None)
@@ -190,6 +199,11 @@ def tek_kopya_kilidi():
     except OSError:
         return None
     return f
+
+
+def luca_hesabi(t):
+    """Firma kaydının Luca hesabı: "ikinci" (855'li hesap) ya da "ana"."""
+    return "ikinci" if (t or {}).get("luca_hesap") == "ikinci" else "ana"
 
 
 def norm(s):
@@ -262,6 +276,55 @@ def klasor_oner(unvan, klasorler):
         return max(bas, key=len)
     ic = [k for k in klasorler if re.search(r"\b" + re.escape(norm(k)) + r"\b", u)]
     return max(ic, key=len) if ic else ""
+
+
+def vkn_sade(v):
+    """Karşılaştırma için VKN/TCKN: yalnız rakamlar, baştaki sıfırlar atılır (bazı kaynaklar baştaki sıfırı yazmaz)."""
+    return "".join(c for c in str(v or "") if c.isdigit()).lstrip("0")
+
+
+def otomatik_klasor(t, klasorler):
+    """Klasörü tanımsız firmanın otomatik (unvandan) eşleneceği MEVCUT klasör; yoksa ''."""
+    return t.get("klasor_oneri") if t.get("klasor_oneri") in klasorler else klasor_oner(t["unvan"], klasorler)
+
+
+def klasor_cakismasi(t, klasor, kayitlar, tum, klasorler):
+    """Otomatik klasör eşlemesi (komut yolu; pencere açılamaz) güvenli mi -> sakınca nedeni (str) ya da ''.
+    kayitlar: firmalar.json kayıtları; tum: firma listesi (mükellef listesi + eşleme); klasorler: mevcut firma klasörleri.
+      1) Klasör, VKN'si FARKLI (ya da bilinmeyen) başka bir kayda tanımlıysa atanmaz. Aynı VKN'nin iki E-Mükellef kaydı
+         (ör. tasfiye hâlindeki firma) aynı klasörü meşru olarak paylaşır: denetim kayıt no ile değil VKN ile yapılır.
+      2) Aynı klasöre, klasörü tanımsız başka (farklı VKN'li) firma(lar) da unvandan uyuyorsa hangisinin olduğu bilinemez: atanmaz."""
+    vkn = vkn_sade(t.get("vkn"))
+    liste_vkn = {x["id"]: vkn_sade(x.get("vkn")) for x in tum}
+    anahtar = str(klasor).casefold()
+    for x in kayitlar:
+        try:
+            mid = int(x.get("emukellef_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if mid == t["id"] or str(x.get("klasor") or "").casefold() != anahtar:
+            continue
+        diger = vkn_sade(x.get("vkn")) or liste_vkn.get(mid, "")
+        if not (vkn and diger and vkn == diger):
+            return (f"'{klasor}' klasörü başka bir firmaya tanımlı ({x.get('ad') or x.get('unvan') or mid}, "
+                    f"VKN {x.get('vkn') or diger or 'bilinmiyor'}; bu firmanın VKN'si {t.get('vkn') or 'bilinmiyor'})")
+    kn = norm(klasor)
+    diger = [x for x in tum if x["id"] != t["id"] and not x.get("klasor") and not (vkn and vkn_sade(x.get("vkn")) == vkn)
+             and (x.get("klasor_oneri") == klasor or kn in norm(x["unvan"])) and otomatik_klasor(x, klasorler) == klasor]
+    if diger:
+        return (f"'{klasor}' klasörüne unvanı uyan {len(diger) + 1} eşlenmemiş firma var ("
+                + ", ".join(unvan_sade(x["unvan"])[:30] for x in diger[:3]) + ("…" if len(diger) > 3 else "") + ")")
+    return ""
+
+
+def vkn_engeli(t):
+    """Kayıtlı eşlemenin (firmalar.json) VKN'si mükellef listesindeki VKN ile çelişiyorsa sorgu engeli metni, yoksa ''.
+    Eşleme silinmez; kullanıcı düzeltene kadar bu firmada sorgu / indirme / Luca işi başlatılmaz."""
+    u = (t or {}).get("vkn_uyusmazligi")
+    if not u:
+        return ""
+    return (f"VKN uyuşmazlığı ({u}): kayıtlı klasör / Luca eşlemesi başka bir mükellefe ait olabilir, işlem yapılmadı. "
+            "Firma aynıysa firmalar.json kaydındaki VKN'yi düzeltin; değilse bu kaydın klasör ve Luca eşlemesini yeniden tanımlayın")
 
 
 def mevcut_klasorler():
@@ -432,21 +495,22 @@ class KlasorPenceresi(tk.Toplevel):
 
 # ================================================================ giriş penceresi
 class LucaFirmaPenceresi(tk.Toplevel):
-    """Firmanın Luca'daki karşılığını seçtirir (Luca firma listesi; yazarak aranır). sonuc: sirket_id ya da None."""
+    """Firmanın Luca'daki karşılığını seçtirir (iki Luca hesabının listesi; yazarak aranır). sonuc: (sirket_id, ad, hesap) ya da None."""
 
-    def __init__(self, ust, kayit, luca_firmalar):
+    def __init__(self, ust, kayit, luca_firmalar, luca_firmalar2=()):
         super().__init__(ust)
         self.title("Luca firması")
         self.resizable(False, False)
         self.configure(bg=R["kart"])
         self.sonuc = None
-        self.tum = [(str(i), str(a)) for i, a in luca_firmalar]
+        self.tum = [(str(i), str(a), "ana") for i, a in luca_firmalar] + [(str(i), str(a), "ikinci") for i, a in luca_firmalar2]
         ana = tk.Frame(self, bg=R["kart"], padx=16, pady=14)
         ana.pack(fill="both", expand=True)
         tk.Label(ana, text=unvan_sade(kayit["unvan"]), bg=R["kart"], fg=R["yazi"], font=(YAZI, 10, "bold"), wraplength=440,
                  justify="left").pack(anchor="w")
-        tk.Label(ana, text="Bu firmanın Luca'daki karşılığını seçin (bir kez sorulur, firmalar.json'a kaydedilir).", bg=R["kart"],
-                 fg=R["gri"], font=(YAZI, 9), wraplength=440, justify="left").pack(anchor="w", pady=(0, 8))
+        tk.Label(ana, text="Bu firmanın Luca'daki karşılığını seçin (bir kez sorulur, firmalar.json'a kaydedilir)."
+                 + ("" if luca_firmalar2 else "\nİkinci Luca hesabının (855'li) firmaları, o hesaba bir kez giriş yapılınca listelenir."),
+                 bg=R["kart"], fg=R["gri"], font=(YAZI, 9), wraplength=440, justify="left").pack(anchor="w", pady=(0, 8))
         self.ara = ttk.Entry(ana, width=58)
         self.ara.pack(anchor="w")
         lc = tk.Frame(ana, bg=R["kart"])
@@ -488,8 +552,8 @@ class LucaFirmaPenceresi(tk.Toplevel):
         parcalar = norm(self.ara.get().strip()).split()
         self.gorunen = [x for x in self.tum if all(pc in norm(x[1]) for pc in parcalar)]
         self.liste.delete(0, "end")
-        for _, ad in self.gorunen:
-            self.liste.insert("end", ad)
+        for _, ad, hesap in self.gorunen:
+            self.liste.insert("end", ad + ("      [Luca 2. hesap]" if hesap == "ikinci" else ""))
         if len(self.gorunen) == 1:
             self.liste.selection_set(0)
         self.bilgi.configure(text=f"{len(self.gorunen)} / {len(self.tum)} Luca firması")
@@ -712,23 +776,25 @@ class LucaGirisPenceresi(tk.Toplevel):
     (program çözmez). Bilgiler gizli tarayıcıdaki gerçek Luca giriş formuna yazılır; parola günlüğe yazılmaz.
     sonra: giriş başarılı olunca çağrılır (ör. Başlat'ı sürdürmek için); lucasiz: 'Luca'sız devam et' komutu (varsa düğme çıkar)."""
 
-    def __init__(self, uyg, sonra=None, lucasiz=None):
+    def __init__(self, uyg, sonra=None, lucasiz=None, hesap="ana"):
         super().__init__(uyg.kok)
         self.uyg, self.sonra, self.lucasiz = uyg, sonra, lucasiz
-        self.title("Luca Girişi")
+        self.hesap = hesap                          # "ana" ya da "ikinci" (855'li hesap: Authenticator yok, kodu kullanıcı yazar)
+        self.title("Luca Girişi" + (" — ikinci hesap" if hesap == "ikinci" else ""))
         self.resizable(False, False)
         self.configure(bg=R["kart"])
         self.bekliyor = False
         self.bekleyen = None                        # (üye no, kullanıcı, parola, sakla) — Luca kabul edince saklanır
-        self.k_musteri, self.k_kullanici, self.k_parola = luca_kasasi.oku()
+        self.k_musteri, self.k_kullanici, self.k_parola = luca_kasasi.oku(hesap)
         self.duzenle = not self.k_parola
         self.totp_denendi, self.totp_is = False, None
         self.gorunur_mod = False                    # Luca önce arka planda denenir; paket açılmazsa görünür pencereye geçilir
         # program içi giriş: genel ayar ya da kayıtlı hesabın Authenticator anahtarı tanımlı (kod üretilir, giriş kendiliğinden yapılır)
-        self.ici = LUCA_PROGRAM_ICI_GIRIS or bool(self.k_parola and totp_kasasi.oku(self._totp_adi(self.k_musteri, self.k_kullanici)))
+        self.ici = (LUCA_PROGRAM_ICI_GIRIS or hesap == "ikinci"
+                    or bool(self.k_parola and totp_kasasi.oku(self._totp_adi(self.k_musteri, self.k_kullanici))))
         ana = tk.Frame(self, bg=R["kart"], padx=18, pady=14)
         ana.pack(fill="both", expand=True)
-        tk.Label(ana, text="Luca Girişi", bg=R["kart"], fg=R["lacivert"], font=(YAZI, 13, "bold")).pack(anchor="w")
+        tk.Label(ana, text="Luca Girişi" + (" — İkinci hesap (855'li)" if hesap == "ikinci" else ""), bg=R["kart"], fg=R["lacivert"], font=(YAZI, 13, "bold")).pack(anchor="w")
         self.aciklama = tk.Label(ana, text="", bg=R["kart"], fg=R["gri"], font=(YAZI, 9), wraplength=380, justify="left")
         self.aciklama.pack(anchor="w", pady=(0, 10))
         self.govde = tk.Frame(ana, bg=R["kart"])
@@ -763,8 +829,12 @@ class LucaGirisPenceresi(tk.Toplevel):
         return totp_kasasi.hesap_adi("luca", musteri, kullanici)
 
     def _alt_ciz(self):
-        self.aciklama.configure(text="Luca sorguları için giriş gerekir. Girişi program arka planda yapar; tarayıcı penceresi görünmez."
-                                if self.ici else "Luca sorguları için giriş gerekir.")
+        if self.hesap == "ikinci":
+            self.aciklama.configure(text="İkinci Luca hesabı (855'li): bu hesabın firmalarının Luca sorguları için giriş gerekir. "
+                                         "Luca kod isterse aşağıya siz yazarsınız. Bu hesapta program yalnız okuma yapar.")
+        else:
+            self.aciklama.configure(text="Luca sorguları için giriş gerekir. Girişi program arka planda yapar; tarayıcı penceresi görünmez."
+                                    if self.ici else "Luca sorguları için giriş gerekir.")
         for w in self.alt.winfo_children():
             w.destroy()
 
@@ -772,7 +842,9 @@ class LucaGirisPenceresi(tk.Toplevel):
             b = tk.Label(self.alt, text=metin, bg=R["kart"], fg=R["mavi"], cursor="hand2", font=(YAZI, 9, "underline"))
             b.pack(side=yan, padx=(bosluk, 0))
             b.bind("<Button-1>", lambda ev: komut())
-        if self.ici:
+        if self.hesap == "ikinci":
+            pass                                    # ikinci hesap: yalnız program içi form + elle kod
+        elif self.ici:
             baglanti("Tarayıcıda elle giriş yap", self._elle)
             baglanti("Authenticator anahtarı", self._totp_tikla, bosluk=14)
         else:
@@ -814,7 +886,7 @@ class LucaGirisPenceresi(tk.Toplevel):
 
     def _totp_gonder(self):
         """Authenticator kodunu kayıtlı anahtardan üretip gönderir (pencere başına TEK deneme)."""
-        if self.totp_denendi or self.kod is None or not self.bekleyen:
+        if self.totp_denendi or self.kod is None or not self.bekleyen or self.hesap == "ikinci":     # ikinci hesap: kodu kullanıcı yazar
             return
         m, k, pr, _ = self.bekleyen
         kayit = totp_kasasi.oku(self._totp_adi(m, k))
@@ -830,7 +902,8 @@ class LucaGirisPenceresi(tk.Toplevel):
                 if kod is None:                     # süresi bitmek üzere ya da kullanılmış: sonraki adım beklenir
                     self.totp_is = self.after(int(bekle * 1000) + 300, yap)
                     return
-                self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=kod, gorunur=self.gorunur_mod)
+                self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=kod, gorunur=self.gorunur_mod,
+                                     hesap=self.hesap)
             except Exception:
                 self.bekle(False, "Authenticator kodu üretilemedi; kodu telefonunuzdan yazın.")
         self.totp_is = self.after(50, yap)
@@ -890,14 +963,14 @@ class LucaGirisPenceresi(tk.Toplevel):
             return
         m, k, pr, _ = self.bekleyen
         self.bekle(True, "Kod gönderiliyor…")
-        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=kod, gorunur=self.gorunur_mod)
+        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, kod=kod, gorunur=self.gorunur_mod, hesap=self.hesap)
 
     def _yeni_kod(self):
         if self.bekliyor or not self.bekleyen:
             return
         m, k, pr, _ = self.bekleyen
         self.bekle(True, "Yeni kod isteniyor…")
-        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=self.gorunur_mod)
+        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=self.gorunur_mod, hesap=self.hesap)
 
     def _form(self):
         for w in self.govde.winfo_children():
@@ -947,7 +1020,7 @@ class LucaGirisPenceresi(tk.Toplevel):
             return
         self.bekleyen = (m, k, pr, self.sakla.get())
         self.bekle(True, "Luca'ya giriş yapılıyor…")
-        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=self.gorunur_mod)
+        self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=self.gorunur_mod, hesap=self.hesap)
 
     def bekle(self, bekliyor, mesaj=""):
         self.bekliyor = bool(bekliyor)
@@ -963,7 +1036,7 @@ class LucaGirisPenceresi(tk.Toplevel):
             self.gorunur_mod, self.totp_denendi, self.kod = True, False, None
             m, k, pr, _ = self.bekleyen
             self.bekle(True, "Arka planda Luca açılamadı; görünür pencerede yeniden giriliyor…")
-            self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=True)
+            self.uyg.isci.gonder("luca_giris", musteri_no=m, kullanici=k, parola=pr, gorunur=True, hesap=self.hesap)
             return
         if veri.get("durum") == "tamam":
             if self.bekleyen:
@@ -971,9 +1044,9 @@ class LucaGirisPenceresi(tk.Toplevel):
                 self.bekleyen = None
                 try:
                     if sakla:
-                        luca_kasasi.kaydet(m, k, pr)
+                        luca_kasasi.kaydet(m, k, pr, hesap=self.hesap)
                     else:
-                        luca_kasasi.sil()
+                        luca_kasasi.sil(self.hesap)
                 except Exception as e:
                     self.uyg._yaz(f"UYARI: Luca giriş bilgisi saklanamadı ({type(e).__name__}).")
             sonra = self.sonra
@@ -1500,6 +1573,8 @@ class Uygulama:
         self.luca_oto_kuyrukta = False
         self.luca_oto_son = 0.0                     # son otomatik giriş denemesinin bitişi (denemeler arası en az 20 dk)
         self.luca_firmalar = [tuple(x) for x in json_oku(LUCA_FIRMA_ONBELLEK, {}).get("liste", []) if isinstance(x, list) and len(x) == 2]
+        self.luca2 = None                           # ikinci Luca hesabının oturumu (None: açılmadı, False: giriş yok, True: bağlı)
+        self.luca_firmalar2 = [tuple(x) for x in json_oku(LUCA_FIRMA_ONBELLEK2, {}).get("liste", []) if isinstance(x, list) and len(x) == 2]
         self.son_kosu_firma = None                  # son çalıştırmanın firma no'su ("tekrar"da Luca eşlemesi aktarımı için)
         self.giris_p = None
         self.giris_ertelendi = False
@@ -1830,6 +1905,12 @@ class Uygulama:
         self.luca_oto_v.set(self.ayarlar.get("luca_oto_giris", True) is not False)
         menu.add_checkbutton(label="Luca'ya otomatik giriş (açılışta ve oturum düşünce)", variable=self.luca_oto_v,
                              command=self._luca_oto_degistir)
+        menu.add_command(label="Luca ikinci hesap (855'li) girişi…" + ("   —   bağlı" if self.luca2 is True else ""),
+                         command=lambda: self.luca_giris_ac(hesap="ikinci"))
+        menu.add_command(label="Seçili firmanın Luca eşlemesini değiştir…", command=self._luca_eslesme_degistir,
+                         state="normal" if self._secili() and (self.luca_firmalar or self.luca_firmalar2) else "disabled")
+        menu.add_command(label="Luca ikinci hesap firma eşleme önerisi…", command=lambda: self._luca2_oneri(elle=True),
+                         state="normal" if self.luca_firmalar2 else "disabled")
         alt = tk.Menu(menu, tearoff=0)
         if not hasattr(self, "luca_isci_v"):
             self.luca_isci_v = tk.IntVar()
@@ -2045,7 +2126,7 @@ class Uygulama:
         else:
             self.b_giris.pack_forget()
         self.luca_nokta.itemconfigure(self.luca_nokta_no, fill="#35c46a" if self.luca is True else "#9aa3af")
-        self.luca_yazi.configure(text=("Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı") + self._luca_havuz_yazisi())
+        self.luca_yazi.configure(text=self._luca_durum_metni())
         if self.luca is True:
             self.b_luca.pack_forget()
         else:
@@ -2435,13 +2516,15 @@ class Uygulama:
         if sira != self.onceki_sira:
             return
         kuyruk = self.olaylar
+        tum_ = list(self.tum)                       # iş parçacığı için anlık kopya
 
         def calis():
             with _ONCEKI_KILIT:                     # aynı anda tek okuma; sırası gelene kadar eskimiş istek hiç okumaz
                 if sira != self.onceki_sira:
                     return
                 try:
-                    veri = onceki_durumu(hedef[1], hedef[2], hedef[3])
+                    t_ = next((x for x in tum_ if x["id"] == hedef[0]), None)
+                    veri = onceki_durumu(hedef[1], hedef[2], hedef[3], kimlik=firma_kimligi(t_, tum_) if t_ else {"emukellef_id": hedef[0]})
                 except Exception as e:              # okuma hatası notta görünür; program çalışmayı sürdürür
                     veri = {"okuma_hatasi": f"{type(e).__name__}: {str(e)[:150]}"}
                 kuyruk.put(("onceki", {**veri, "sira": sira, "hedef": hedef}))
@@ -2640,7 +2723,7 @@ class Uygulama:
         pencere = "E-Mükellef girişi" if self.giris_p is not None else ("Luca girişi" if (self.luca_p is not None or self.luca_elle) else None)
         try:
             json_yaz(KOMUT_DURUM, {"zaman": time.time(), "saat": datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "pid": os.getpid(),
-                                   "emukellef": self.emk, "luca": self.luca, "mihsap": getattr(self, "mihsap", None), "gorunur": self.gorunur,
+                                   "emukellef": self.emk, "luca": self.luca, "luca2": self.luca2, "mihsap": getattr(self, "mihsap", None), "gorunur": self.gorunur,
                                    "calisiyor": self.calisiyor,
                                    "pencere": pencere, "komut": self.komut, "gecmis": {**self.komut_gecmis, **self.luca_gecmis},
                                    "luca_havuz": self.luca_havuz.ozet(), "luca_komutlar": self.luca_komutlar})
@@ -2701,10 +2784,13 @@ class Uygulama:
         if len(adaylar) != 1:
             return reddet(f"firma bulunamadı ya da birden fazla eşleşti: {str(f)[:60]}")
         firma = adaylar[0]
+        if vkn_engeli(firma):
+            return reddet(vkn_engeli(firma))
         if not firma.get("klasor"):
             firma = self._klasor_otomatik(firma)
             if firma is None:
-                return reddet("firma klasörü tanımlı değil ve Firmalar altında unvana uyan klasör bulunamadı (kullanıcı programda "
+                return reddet(getattr(self, "klasor_red_nedeni", "") or
+                              "firma klasörü tanımlı değil ve Firmalar altında unvana uyan klasör bulunamadı (kullanıcı programda "
                               "firmayı seçip bir kez Başlat'a basarak tanımlar)")
         ay, yil = istek.get("ay"), istek.get("yil")
         if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
@@ -2717,7 +2803,10 @@ class Uygulama:
         luca_var = any(k in LUCA_SORGULARI for k in sorgular)
         if any(k in EMK_SORGULARI for k in sorgular) and self.emk is not True:
             return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")
-        if luca_var and self.luca is not True:
+        if luca_var and firma.get("luca") and luca_hesabi(firma) == "ikinci" and self.luca2 is not True:
+            return reddet("bu firma Luca ikinci hesabında ve o hesaba giriş yok; kullanıcı programda ikinci hesaba girmeli "
+                          "(Ayarlar > Luca ikinci hesap girişi) ya da isteği Luca sorguları olmadan verin")
+        if luca_var and luca_hesabi(firma) != "ikinci" and self.luca is not True:
             return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile tarayıcıdan giriş yapmalı (ya da isteği Luca sorguları olmadan verin)")
         if luca_var and not firma.get("luca"):
             return reddet("bu firma için Luca firması tanımlı değil (kullanıcı programda Luca sorgusuyla bir kez Başlat'a basarak tanımlar)")
@@ -2822,15 +2911,19 @@ class Uygulama:
             e = eslesme.get(int(m["id"]), {})
             k, oneri = klasor(e)
             tum.append({"id": int(m["id"]), "unvan": m["unvan"], "vkn": m.get("vkn", ""), "ad": e.get("ad"), "klasor": k, "klasor_oneri": oneri,
-                        "luca": str(e.get("luca_sirket_id") or "")})
+                        "luca": str(e.get("luca_sirket_id") or ""), "luca_hesap": e.get("luca_hesap") or "ana"})
+            ev, mv = vkn_sade(e.get("vkn")), vkn_sade(m.get("vkn"))
+            if ev and mv and ev != mv:              # aynı E-Mükellef no artık başka VKN: eşleme sessizce kullanılmaz (silinmez de)
+                tum[-1]["vkn_uyusmazligi"] = f"kayıtlı eşleme VKN {e.get('vkn')}, mükellef listesinde VKN {m.get('vkn')}"
             gorulen.add(int(m["id"]))
         for mid, e in eslesme.items():
             if mid not in gorulen:
                 k, oneri = klasor(e)
                 tum.append({"id": mid, "unvan": e.get("unvan") or e.get("ad") or str(mid), "vkn": e.get("vkn", ""), "ad": e.get("ad"), "klasor": k,
-                            "klasor_oneri": oneri, "luca": str(e.get("luca_sirket_id") or "")})
+                            "klasor_oneri": oneri, "luca": str(e.get("luca_sirket_id") or ""), "luca_hesap": e.get("luca_hesap") or "ana"})
         for t in tum:
-            t["goster"] = unvan_sade(t["unvan"]) + (f"   ({t['vkn']})" if t["vkn"] else "") + ("" if t.get("klasor") else "   — klasör tanımsız")
+            t["goster"] = (unvan_sade(t["unvan"]) + (f"   ({t['vkn']})" if t["vkn"] else "") + ("" if t.get("klasor") else "   — klasör tanımsız")
+                           + ("   — VKN UYUŞMAZLIĞI (sorgu engelli)" if t.get("vkn_uyusmazligi") else ""))
             t["anahtar"] = norm(t["unvan"] + " " + t["vkn"] + " " + (t.get("ad") or ""))
         self.tum = sorted(tum, key=lambda t: norm(unvan_sade(t["unvan"])))
         self.onbellek_adet = len(onbellek)
@@ -2862,6 +2955,8 @@ class Uygulama:
         self.liste.delete(0, "end")
         for n, t in enumerate(self.gorunen):
             self.liste.insert("end", t["goster"])
+            if t.get("vkn_uyusmazligi"):
+                self.liste.itemconfig(n, fg=R["kirmizi"])
             if t["id"] == self.secili_id:
                 self.liste.selection_set(n)
         kaynak = "E-Mükellef listesi" if self.onbellek_adet else "kayıtlı firmalar — tam liste giriş yapınca gelir"
@@ -2909,8 +3004,13 @@ class Uygulama:
             if not self._kok_var():
                 yer = "Kayıt klasörü seçilmedi ya da erişilemiyor (üstteki yazıya tıklayın)."
             self.secilen_ad.configure(text=unvan_sade(t["unvan"]), fg=R["yazi"])
-            luca_ad = next((a for i, a in self.luca_firmalar if i == t.get("luca")), "") if t.get("luca") else ""
-            luca_bilgi = f" · Luca: {luca_ad or 'tanımlı'}" if t.get("luca") else " · Luca: tanımsız"
+            ikinci = t.get("luca_hesap") == "ikinci"
+            luca_ad = (next((a for i, a in (self.luca_firmalar2 if ikinci else self.luca_firmalar) if i == t.get("luca")), "")
+                       if t.get("luca") else "")
+            luca_bilgi = (f" · Luca{' (2. hesap)' if ikinci else ''}: {luca_ad or 'tanımlı'}" if t.get("luca") else " · Luca: tanımsız")
+            if t.get("vkn_uyusmazligi"):            # kırmızı uyarı: eşleme başka mükellefe ait olabilir, sorgu engelli
+                renk, zemin = R["kirmizi"], R["kirmizi_z"]
+                yer = f"VKN UYUŞMAZLIĞI — {t['vkn_uyusmazligi']}. Sorgu yapılmaz; firmalar.json kaydını düzeltin."
             self.secilen_alt.configure(text=f"VKN {t['vkn'] or '—'} · E-Mükellef no {t['id']}{luca_bilgi}\n{yer}")
         self.secilen_cubuk.configure(bg=renk)
         for w in (self.secilen_kutu, self.secilen_ad, self.secilen_alt):
@@ -3092,15 +3192,95 @@ class Uygulama:
             self.luca_elle = None
         return True
 
-    def luca_giris_ac(self, sonra=None, lucasiz=None):
+    def luca_giris_ac(self, sonra=None, lucasiz=None, hesap="ana"):
         if self.calisiyor:
             self._yaz("Bir işlem sürüyor; bitince Luca girişi yapabilirsiniz.")
             return
         if self.luca_p is None and self.giris_p is None:
-            self.luca_p = LucaGirisPenceresi(self, sonra=sonra, lucasiz=lucasiz)
+            self.luca_p = LucaGirisPenceresi(self, sonra=sonra, lucasiz=lucasiz, hesap=hesap)
 
-    def _luca_eslesme_kaydet(self, t, sirket_id):
-        """firmalar.json'daki firma kaydına luca_sirket_id yazar (kayıt, klasör eşlemesiyle önceden açılmıştır)."""
+    def _luca_bagli(self, hesap):
+        return (self.luca2 if hesap == "ikinci" else self.luca) is True
+
+    def _luca_eslesme_degistir(self):
+        """Ayarlar: seçili firmanın Luca karşılığını (ve hesabını) yeniden seçtirir."""
+        t = self._secili()
+        if not t or not t.get("klasor"):
+            messagebox.showinfo("Luca eşlemesi", "Önce klasörü tanımlı bir firma seçin.", parent=self.kok)
+            return
+        if self.calisiyor:
+            self._yaz("Bir işlem sürüyor; bitince eşlemeyi değiştirebilirsiniz.")
+            return
+        self._luca_firma_sor(t)
+
+    def _luca2_oneri(self, elle=False):
+        """İkinci Luca hesabının listesine ada göre eşleme önerisi: Luca kısa adının her sözcüğü firmanın unvan/kısa ad sözcüklerinden
+        biriyle (baştan) tutuyorsa ve tek aday varsa önerilir. Hiçbir eşleme kullanıcı onayı olmadan değişmez; başka bir Luca
+        firmasına eşli olanlar listede gösterilir ama işaretsiz gelir."""
+        if not self.luca_firmalar2:
+            return
+
+        def sozcuk(x):
+            return [w for w in re.split(r"[^0-9a-z]+", norm(x)) if w]
+        oneriler = []
+        for t in self.tum:
+            if not t.get("klasor") or (t.get("luca") and t.get("luca_hesap") == "ikinci"):
+                continue
+            firma_s = sozcuk(t.get("unvan", "")) + sozcuk(t.get("ad") or "")
+            adaylar = [(i, a) for i, a in self.luca_firmalar2
+                       if sozcuk(a) and all(any(f.startswith(w) or (len(f) >= 3 and w.startswith(f)) for f in firma_s) for w in sozcuk(a))]
+            if len(adaylar) == 1:
+                oneriler.append((t, adaylar[0]))
+        if not oneriler:
+            if elle:
+                messagebox.showinfo("Luca ikinci hesap", "İkinci hesabın listesinde ada göre eşleşen firma bulunamadı. Eşlemeyi firma "
+                                    "seçip Ayarlar > 'Seçili firmanın Luca eşlemesini değiştir' ile yapabilirsiniz.", parent=self.kok)
+            return
+        p = tk.Toplevel(self.kok)
+        p.title("Luca ikinci hesap: eşleme önerisi")
+        p.configure(bg=R["kart"])
+        ana = tk.Frame(p, bg=R["kart"], padx=16, pady=12)
+        ana.pack(fill="both", expand=True)
+        tk.Label(ana, text="İkinci Luca hesabının (855'li) listesinde ada göre eşleşen firmalar. İşaretlediklerinizin Luca karşılığı "
+                           "ikinci hesaptaki firma olarak kaydedilir. Şu an başka bir Luca firmasına eşli olanlar işaretsiz gelir.",
+                 bg=R["kart"], fg=R["gri"], font=(YAZI, 9), wraplength=560, justify="left").pack(anchor="w", pady=(0, 8))
+        degiskenler = []
+        for t, (sid, ad) in oneriler:
+            onceki = ""
+            if t.get("luca"):
+                onceki = "   (şu an: " + next((a for i, a in self.luca_firmalar if i == t["luca"]), t["luca"]) + ")"
+            v = tk.BooleanVar(value=not t.get("luca"))
+            tk.Checkbutton(ana, text=f"{unvan_sade(t['unvan'])}  →  {ad}{onceki}", variable=v, bg=R["kart"], activebackground=R["kart"],
+                           font=(YAZI, 9), anchor="w").pack(anchor="w")
+            degiskenler.append((v, t, sid, ad))
+
+        def kaydet():
+            n = 0
+            for v, t, sid, ad in degiskenler:
+                if not v.get():
+                    continue
+                try:
+                    self._luca_eslesme_kaydet(t, sid, "ikinci")
+                    self._yaz(f"Luca firması tanımlandı: {unvan_sade(t['unvan'])} -> {ad} (Luca 2. hesap)")
+                    n += 1
+                except Exception as e:
+                    self._yaz(f"HATA: Luca eşlemesi kaydedilemedi ({unvan_sade(t['unvan'])}: {type(e).__name__}).")
+            p.destroy()
+            if n:
+                secili = self.secili_id
+                self._listeyi_kur()
+                self.secili_id = secili
+                self._suz()
+                self._firma_goster()
+        alt = tk.Frame(ana, bg=R["kart"])
+        alt.pack(fill="x", pady=(10, 0))
+        dugme(alt, "İşaretlileri kaydet", kaydet, ana=True).pack(side="left", padx=(0, 6))
+        dugme(alt, "Vazgeç", p.destroy).pack(side="left")
+        p.transient(self.kok)
+        p.grab_set()
+
+    def _luca_eslesme_kaydet(self, t, sirket_id, hesap="ana"):
+        """firmalar.json'daki firma kaydına luca_sirket_id (ve ikinci hesapsa luca_hesap) yazar (kayıt, klasör eşlemesiyle önceden açılmıştır)."""
         veri, hata = eslesme_oku()
         if hata:                                    # bozuk dosyanın üzerine yazılmaz
             raise RuntimeError(hata)
@@ -3108,6 +3288,10 @@ class Uygulama:
         for x in veri.get("firmalar", []):
             if int(x.get("emukellef_id") or 0) == t["id"]:
                 x["luca_sirket_id"] = int(sirket_id) if str(sirket_id).isdigit() else sirket_id
+                if hesap == "ikinci":
+                    x["luca_hesap"] = "ikinci"
+                else:
+                    x.pop("luca_hesap", None)
                 bulundu = True
         if not bulundu:
             raise KeyError("firma kaydı yok")
@@ -3115,19 +3299,19 @@ class Uygulama:
 
     def _luca_firma_sor(self, t):
         """Seçili firmanın Luca karşılığı tanımlı değilse sorar ve kaydeder; güncel firma kaydını (ya da None) döner."""
-        if not self.luca_firmalar:
+        if not self.luca_firmalar and not self.luca_firmalar2:
             messagebox.showwarning("Luca firma listesi yok", "Luca firma listesi henüz alınamadı. Luca'ya giriş yapıp yeniden deneyin.", parent=self.kok)
             return None
-        p = LucaFirmaPenceresi(self.kok, t, self.luca_firmalar)
+        p = LucaFirmaPenceresi(self.kok, t, self.luca_firmalar, self.luca_firmalar2)
         self.kok.wait_window(p)
         if not p.sonuc:
             return None
         try:
-            self._luca_eslesme_kaydet(t, p.sonuc[0])
+            self._luca_eslesme_kaydet(t, p.sonuc[0], p.sonuc[2])
         except Exception as e:
             self._yaz(f"HATA: Luca firması kaydedilemedi ({type(e).__name__}).")
             return None
-        self._yaz(f"Luca firması tanımlandı: {unvan_sade(t['unvan'])} -> {p.sonuc[1]}")
+        self._yaz(f"Luca firması tanımlandı: {unvan_sade(t['unvan'])} -> {p.sonuc[1]}" + (" (Luca 2. hesap)" if p.sonuc[2] == "ikinci" else ""))
         secili = t["id"]
         self._listeyi_kur()
         self.secili_id = secili
@@ -3147,8 +3331,10 @@ class Uygulama:
         eski = next((x for x in veri.get("firmalar", []) if int(x.get("emukellef_id") or 0) == t["id"]), {})
         firmalar = [x for x in veri.get("firmalar", []) if int(x.get("emukellef_id") or 0) != t["id"]]
         yeni = {"ad": ad, "klasor": klasor, "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t["unvan"]}
-        if eski.get("luca_sirket_id"):              # önceden tanımlı Luca karşılığı korunur
+        if eski.get("luca_sirket_id"):              # önceden tanımlı Luca karşılığı (ve hesabı) korunur
             yeni["luca_sirket_id"] = eski["luca_sirket_id"]
+            if eski.get("luca_hesap"):
+                yeni["luca_hesap"] = eski["luca_hesap"]
         firmalar.append(yeni)
         veri["firmalar"] = firmalar
         json_yaz(FIRMALAR_JSON, veri)
@@ -3182,6 +3368,10 @@ class Uygulama:
         if not t:
             messagebox.showwarning("Firma seçin", "Önce listeden firma seçin.", parent=self.kok)
             return
+        if vkn_engeli(t):
+            self._yaz("HATA: " + vkn_engeli(t) + ".")
+            messagebox.showerror("VKN uyuşmazlığı", vkn_engeli(t) + ".", parent=self.kok)
+            return
         secim = dict(ozel["secim"]) if ozel is not None else {k: v.get() for k, v in self.secim.items()}
         yeniden = (lambda: self._baslat(ozel)) if ozel is not None else self._baslat
         if not any(secim.values()):          # alt seçenekler tek başına sayılmaz
@@ -3201,17 +3391,27 @@ class Uygulama:
             if t is None:
                 return
         if luca_secili:
-            if self.luca is not True and self.gorunur and self.luca_elle:     # elle giriş bekleniyor: pencere yeniden açılmaz
+            if ozel is not None:
+                lucasiz = lambda: self._baslat({**ozel, "secim": {k: v and k not in LUCA_SORGULARI for k, v in ozel["secim"].items()}})  # noqa: E731
+            else:
+                lucasiz = lambda: (self._hazir_sec([k for k, v in self.secim.items() if v.get() and k not in LUCA_SORGULARI]),  # noqa: E731
+                                   self._baslat())
+            if not t.get("luca") and self.luca_firmalar2:   # iki hesabın listesi var: önce eşleme (hangi hesaba girileceği ondan çıkar)
+                t = self._luca_firma_sor(t)
+                if t is None:
+                    self._yaz("Luca firması seçilmedi; Luca sorgularının işaretini kaldırıp yeniden Başlat'a basabilirsiniz.")
+                    return
+            if luca_hesabi(t) == "ikinci" and t.get("luca"):
+                if self.luca2 is not True:          # ikinci hesap: Authenticator yok, kodu kullanıcı yazar
+                    self._yaz("Bu firma Luca ikinci hesabında; ikinci hesaba giriş gerekli.")
+                    self.luca_giris_ac(sonra=yeniden, lucasiz=lucasiz, hesap="ikinci")
+                    return
+            elif self.luca is not True and self.gorunur and self.luca_elle:     # elle giriş bekleniyor: pencere yeniden açılmaz
                 self.luca_elle = yeniden
                 self._yaz("Açılan tarayıcı penceresinde Luca'ya giriş yapıp 'LUCA MALİ MÜŞAVİR PAKETİ'ni açın; program algılayınca kendiliğinden başlar.")
                 return
-            if self.luca is not True:               # önce Luca girişi; başarılı olunca Başlat kendiliğinden sürer
+            elif self.luca is not True:             # önce Luca girişi; başarılı olunca Başlat kendiliğinden sürer
                 self._yaz("Luca sorguları seçili; Luca girişi gerekli.")
-                if ozel is not None:
-                    lucasiz = lambda: self._baslat({**ozel, "secim": {k: v and k not in LUCA_SORGULARI for k, v in ozel["secim"].items()}})  # noqa: E731
-                else:
-                    lucasiz = lambda: (self._hazir_sec([k for k, v in self.secim.items() if v.get() and k not in LUCA_SORGULARI]),  # noqa: E731
-                                       self._baslat())
                 self.luca_giris_ac(sonra=yeniden, lucasiz=lucasiz)
                 return
             if not t.get("luca"):
@@ -3221,8 +3421,12 @@ class Uygulama:
                     return
         ay, yil = self._donem()
         self.kosu_hedef = (t["id"], ay, yil)
+        if luca_secili and luca_hesabi(t) == "ikinci" and self.luca2 is not True:     # eşleme az önce ikinci hesaba yapıldı
+            self._yaz("Bu firma Luca ikinci hesabında; ikinci hesaba giriş gerekli.")
+            self.luca_giris_ac(sonra=yeniden, lucasiz=lucasiz, hesap="ikinci")
+            return
         firma = {"ad": t["ad"], "klasor": t["klasor"], "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t.get("unvan", ""),
-                 "luca_sirket_id": t.get("luca") or ""}
+                 "luca_sirket_id": t.get("luca") or "", "luca_hesap": luca_hesabi(t)}
         self.son_kosu_firma = t["id"]
         secim.update({"firma": firma, "ay": ay, "yil": yil, "earsiv_gib": self.earsiv_gib.get(), "pdf": self.pdf.get(),
                       "ae_getir": getattr(self, "ae_getir", True)})
@@ -3402,10 +3606,13 @@ class Uygulama:
                 atlanan.append((str(mid), "firma listesinde yok"))
                 continue
             ad = t.get("ad") or kisa_ad_oner(t["unvan"])
+            if vkn_engeli(t):                       # yalnız bu firma durur; diğerleri sürer
+                atlanan.append((ad, "VKN uyuşmazlığı: " + t["vkn_uyusmazligi"]))
+                continue
             if not t.get("klasor"):
                 t = self._klasor_tanimla(t) if sor else self._klasor_otomatik(t)
                 if t is None:
-                    atlanan.append((ad, "klasör tanımlı değil"))
+                    atlanan.append((ad, (not sor and getattr(self, "klasor_red_nedeni", "")) or "klasör tanımlı değil"))
                     continue
                 ad = t.get("ad") or ad
             s, notu = dict(secim), ""
@@ -3423,11 +3630,17 @@ class Uygulama:
                         if k in s:
                             s[k] = False
                     notu = "Luca firması tanımsız: Luca sorguları yok"
+            if luca_secili and not notu and luca_hesabi(t) == "ikinci" and self.luca2 is not True:
+                for k in LUCA_SORGULARI:
+                    if k in s:
+                        s[k] = False
+                notu = "Luca ikinci hesabına giriş yok: Luca sorguları yok"
             n = sum(1 for v in s.values() if v)
             if not n:
                 atlanan.append((ad, "çalışacak sorgu kalmadı (" + (notu or "seçim yok") + ")"))
                 continue
-            plan.append({"id": t["id"], "ad": ad, "secim": s, "not": notu, "n": n, "luca": "" if notu else (t.get("luca") or "")})
+            plan.append({"id": t["id"], "ad": ad, "secim": s, "not": notu, "n": n, "luca": "" if notu else (t.get("luca") or ""),
+                         "luca_hesap": luca_hesabi(t)})
         if sor and onceki_secili is not None and self._firma_kaydi(onceki_secili):
             self._firma_sec(onceki_secili)          # sorular seçimi değiştirmiş olabilir: eski seçime dön
         return plan, atlanan
@@ -3443,10 +3656,13 @@ class Uygulama:
                 atlanan.append((str(mid), "firma listesinde yok"))
                 continue
             ad = t.get("ad") or kisa_ad_oner(t["unvan"])
+            if vkn_engeli(t):                       # yalnız bu firma durur; diğerleri sürer
+                atlanan.append((ad, "VKN uyuşmazlığı: " + t["vkn_uyusmazligi"]))
+                continue
             if not t.get("klasor"):
                 t = self._klasor_tanimla(t) if sor else self._klasor_otomatik(t)
                 if t is None:
-                    atlanan.append((ad, "klasör tanımlı değil"))
+                    atlanan.append((ad, (not sor and getattr(self, "klasor_red_nedeni", "")) or "klasör tanımlı değil"))
                     continue
                 ad = t.get("ad") or ad
             plan.append({"id": t["id"], "ad": ad if tek_donem else f"{ad} ({cikti.AYLAR[ay - 1]} {yil})", "ay": ay, "yil": yil})
@@ -3479,8 +3695,8 @@ class Uygulama:
             emk_gerek, luca_gerek = True, False
         if emk_gerek and self.emk is not True and not self.gorunur:
             tp["durdu"] = "E-Mükellef oturumu kapandı"
-        elif luca_gerek and self.luca is not True:
-            tp["durdu"] = "Luca oturumu kapandı"
+        elif luca_gerek and not self._luca_bagli(p.get("luca_hesap") or "ana"):
+            tp["durdu"] = "Luca oturumu kapandı" + (" (ikinci hesap)" if p.get("luca_hesap") == "ikinci" else "")
         if tp["durdu"]:
             self._toplu_bitir()
             return
@@ -3503,7 +3719,7 @@ class Uygulama:
             return
         ay, yil = tp["ay"], tp["yil"]
         firma = {"ad": t["ad"], "klasor": t["klasor"], "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t.get("unvan", ""),
-                 "luca_sirket_id": t.get("luca") or p.get("luca") or ""}
+                 "luca_sirket_id": t.get("luca") or p.get("luca") or "", "luca_hesap": luca_hesabi(t)}
         secim = dict(p["secim"])
         secim.update({"firma": firma, "ay": ay, "yil": yil, **tp["ayar"]})
         self.kosu_hedef = (t["id"], ay, yil)
@@ -3563,7 +3779,8 @@ class Uygulama:
             satirlar.append(f"\nYapılmayan {len(kalan)} firma ({neden}): " + ", ".join(p_["ad"] for p_ in kalan))
         if tp["atlanan"]:
             satirlar.append("\nAtlanan: " + ", ".join(f"{a} ({n})" for a, n in tp["atlanan"]))
-        eksik = sum(1 for _, _, b in tp["sonuclar"] if sorunlu_mu(b)) + len(kalan)
+        # atlanan firma (klasör/eşleme yok vb.) da eksiktir: komut çıkış kodu başarılı dönmesin (liste ayrıca "Atlanan"da yazılır)
+        eksik = sum(1 for _, _, b in tp["sonuclar"] if sorunlu_mu(b)) + len(kalan) + len(tp["atlanan"])
         donem = f" — {cikti.AYLAR[tp['ay'] - 1]} {tp['yil']}" if tp["ay"] else ""
         baslik_ = f"{tp['baslik']}{donem} ({len(tp['sonuclar'])} firma, {s // 60:02d}:{s % 60:02d})"
         self._yaz(f"===== {baslik_} =====")
@@ -3692,12 +3909,13 @@ class Uygulama:
             self._durum_dosyasi_yaz(zorla=True)
             self.kok.after(1500, self._kapat)
         elif tur == "luca":                         # Claude'un Luca işi (luca_islem.py): programın (ana) Luca oturumunda
-            if self.luca is not True:
-                return reddet("Luca girişi yok; kullanıcı programda 'Luca girişi' ile giriş yapmalı")
             d_ = self._luca_istek_dogrula(istek, kid)
             if isinstance(d_, str):
                 return reddet(d_)
             is_, etiket, donem = d_
+            if not self._luca_bagli(is_.get("hesap") or "ana"):
+                return reddet("Luca ikinci hesabına giriş yok; kullanıcı programda ikinci hesaba girmeli (Ayarlar > Luca ikinci hesap girişi)"
+                              if is_.get("hesap") == "ikinci" else "Luca girişi yok; kullanıcı programda 'Luca girişi' ile giriş yapmalı")
             islem = is_["islem"]
             self.komut = {"id": kid, "durum": "calisiyor", "tur": "luca", "firma": etiket, "donem": donem, "islem": islem,
                           "yazma": is_["yazma"], "baslangic": simdi, "sirket_id": is_.get("sirket_id")}
@@ -3724,6 +3942,7 @@ class Uygulama:
         is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
                                          "diyalog", "aciklama", "robot")}
         is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
+        is_["hesap"] = "ikinci" if istek.get("hesap") == "ikinci" else "ana"      # durum işi için; firma işinde firmadan alınır
         etiket, donem = "Luca'da açık firma", ""
         if islem != "durum":
             f = istek.get("firma")
@@ -3731,13 +3950,19 @@ class Uygulama:
             if len(adaylar) != 1:
                 return "firma bulunamadı"
             firma = adaylar[0]
+            if vkn_engeli(firma):
+                return vkn_engeli(firma)
             if not firma.get("luca"):
                 return "bu firma için Luca firması tanımlı değil (kullanıcı programda Luca sorgusuyla bir kez Başlat'a basarak tanımlar)"
             ay, yil = istek.get("ay"), istek.get("yil")
             if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
                 return "dönem geçersiz"
-            is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil})
+            is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil, "hesap": luca_hesabi(firma)})
             etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
+        if is_["hesap"] == "ikinci" and (is_["yazma"] or is_.get("robot") or islem not in ("durum", "ekran")):
+            return "ikinci Luca hesabında şimdilik yalnız okuma işleri (durum, ekran) yapılır; yazma, robot, js ve betik kapalı"
+        if is_["hesap"] == "ikinci":
+            etiket += " (Luca 2. hesap)"
         return is_, etiket, donem
 
     def _luca_komut_bak(self):
@@ -3797,6 +4022,8 @@ class Uygulama:
             return self._luca_komut_geri(kid, "reddedildi", neden=d_)
         is_, etiket, donem = d_
         self.luca_komutlar[kid].update({"firma": etiket, "donem": donem})
+        if is_.get("hesap") == "ikinci":            # havuz yalnız ana hesapta (otomatik giriş); ikinci hesap ana işçinin yan oturumunda
+            return self._luca_ana_kuyruga(kid, None, "ikinci Luca hesabı ana işçide çalışır")
         self._yaz(f"Komut alındı (komut.py, paralel): Luca {is_['islem']}{' (YAZMA)' if is_['yazma'] else ''} — {etiket} {donem}"
                   + (f" — {str(istek.get('aciklama'))[:120]}" if istek.get("aciklama") else ""))
         red = self.luca_havuz.ekle(kid, is_)
@@ -3859,9 +4086,17 @@ class Uygulama:
             return ""
         return f"  ·  Claude: {calisan} çalışıyor" + (f", {bekleyen} bekliyor" if bekleyen else "")
 
+    def _luca_durum_metni(self):
+        metin = ("Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı")
+        if self.luca2 is True:
+            metin += "  ·  2. hesap: bağlı"
+        elif self.luca_firmalar2 or luca_kasasi.tanimli("ikinci") or any(t.get("luca_hesap") == "ikinci" for t in getattr(self, "tum", [])):
+            metin += "  ·  2. hesap: giriş yok"
+        return metin + self._luca_havuz_yazisi()
+
     def _durum_goster_luca(self):
         try:
-            self.luca_yazi.configure(text=("Luca: bağlı" if self.luca is True else "Luca: giriş yapılmadı") + self._luca_havuz_yazisi())
+            self.luca_yazi.configure(text=self._luca_durum_metni())
         except (AttributeError, tk.TclError):
             pass
 
@@ -3872,6 +4107,9 @@ class Uygulama:
         if not p.sonuc:
             return None
         try:
+            neden = klasor_cakismasi(t, p.sonuc["klasor"], eslesme_oku()[0].get("firmalar", []), [], [])
+            if neden:                               # elle seçim kullanıcının kararıdır: engellenmez, günlüğe uyarı düşer
+                self._yaz(f"UYARI: {neden}. Aynı klasörde iki firmanın sonuçları ayrı tutulur (E-Mükellef no / VKN ile).")
             self._eslesme_kaydet(t, p.sonuc["ad"], p.sonuc["klasor"])
         except (RuntimeError, OSError) as e:
             self._yaz(f"HATA: firma klasörü eşlemesi kaydedilemedi: {e}")
@@ -3887,14 +4125,27 @@ class Uygulama:
 
     def _klasor_otomatik(self, t):
         """Komut (pencere açılamaz): klasörü tanımsız firmayı Firmalar altındaki MEVCUT klasörle unvandan eşler ve kaydeder.
-        Yeni klasör açmaz; uyan klasör yoksa ya da kayıt klasörüne erişilemiyorsa None."""
+        Yeni klasör açmaz; uyan klasör yoksa ya da kayıt klasörüne erişilemiyorsa None.
+        Çakışmada (klasör başka VKN'li firmaya tanımlı / aynı klasöre birden çok eşlenmemiş aday; bkz. klasor_cakismasi) atama
+        yapılmaz: yalnız bu firma durur, neden self.klasor_red_nedeni'nde kalır (çağıran komut yanıtına / atlanan listesine yazar)."""
+        self.klasor_red_nedeni = ""
         if t.get("klasor"):
             return t
         if not self._kok_var():
             return None
+        if vkn_engeli(t):
+            self.klasor_red_nedeni = vkn_engeli(t)
+            return None
         klasorler = mevcut_klasorler()
-        k = t.get("klasor_oneri") if t.get("klasor_oneri") in klasorler else klasor_oner(t["unvan"], klasorler)
+        k = otomatik_klasor(t, klasorler)
         if not k:
+            return None
+        kayitlar, hata = eslesme_oku()
+        neden = "" if hata else klasor_cakismasi(t, k, kayitlar.get("firmalar", []), getattr(self, "tum", None) or [], klasorler)
+        if neden:
+            self.klasor_red_nedeni = ("otomatik klasör eşlemesi yapılmadı: " + neden
+                                      + "; kullanıcı programda firmayı seçip klasörünü bir kez elle tanımlamalı")
+            self._yaz(f"UYARI: {unvan_sade(t['unvan'])} — {self.klasor_red_nedeni}.")
             return None
         ad = t.get("ad") or kisa_ad_oner(t["unvan"])
         try:
@@ -3921,6 +4172,10 @@ class Uygulama:
         if self.calisiyor or self.kosu or self.beyan_kosu:
             self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
             return
+        if vkn_engeli(t):
+            self._yaz("HATA: " + vkn_engeli(t) + ".")
+            messagebox.showerror("VKN uyuşmazlığı", vkn_engeli(t) + ".", parent=self.kok)
+            return
         if self.emk is not True and not self.gorunur:
             self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra 'Verilen beyannameyi indir'e yeniden basın.")
             self.giris_ac()
@@ -3946,6 +4201,10 @@ class Uygulama:
             return
         if self.calisiyor or self.kosu or self.beyan_kosu or self.toplu:
             self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
+            return
+        if vkn_engeli(t):                           # eşleme başka mükellefe ait olabilir: eski firmanın klasörüne yazılmaz
+            self._yaz("HATA: " + vkn_engeli(t) + ".")
+            messagebox.showerror("VKN uyuşmazlığı", vkn_engeli(t) + ".", parent=self.kok)
             return
         if self.emk is not True and not self.gorunur:
             self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra yeniden deneyin.")
@@ -4033,7 +4292,7 @@ class Uygulama:
         komut = bool(a.get("komut") and self.komut and self.komut.get("durum") == "calisiyor")
         if komut:
             self.komut["aktar"] = {k: b.get(k) for k in ("durum", "mesaj", "bulunan", "isaretli", "evraklar", "yuklenen")}
-        ek = ""
+        ek, indirilemeyen = "", 0                   # indirilemeyen: istenen indirme adımlarından yapılamayan / doğrulanamayan sayısı
         if b.get("durum") == "yuklendi" and a.get("indir"):
             hedefler, atlanan = self._aktar_hedefleri(b)
             if hedefler and (self.emk is True or self.gorunur):
@@ -4046,14 +4305,17 @@ class Uygulama:
                 ek = "İndirilecek firma kalmadı."
             elif hedefler:
                 ek = "E-Mükellef girişi olmadığı için aktarılan beyannameler indirilemedi; giriş yapıp 'Beyanname indir'i kullanın."
+                indirilemeyen += len(hedefler)
             else:
                 ek = "Firma klasörüne indirilecek, yüklendiği doğrulanmış KDV1 / KDV2 / MUHSGK beyannamesi yok."
             if atlanan:
                 ek += "\nİndirilmeyen: " + "; ".join(f"{x} ({n})" for x, n in atlanan[:15])
+            indirilemeyen += len(atlanan)           # atlanan (VKN uyuşmazlığı, klasör yok, doğrulanamayan…) tamamlandı sayılmaz
         if komut:
             hata = b.get("durum") in ("hata", "iptal")
+            # aktarım başarılı olsa da istenen indirmelerden biri yapılamadıysa komut eksiksiz bitmiş sayılmaz (çıkış kodu 1)
             self._komut_kapat("hata" if hata else "bitti", (b.get("mesaj") or "")[:300] if hata else None, aktar_not=ek,
-                              bitis={"eksik": 1 if hata else 0, "durdu": None})
+                              bitis={"eksik": 1 if hata else indirilemeyen, "durdu": None})
             return
         self.kok.after(60, lambda: self._aktar_penceresi(b, ek))
 
@@ -4081,15 +4343,29 @@ class Uygulama:
         if self.calisiyor or self.kosu or self.beyan_kosu or not self._isci_bos():
             self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
             return
+        if vkn_engeli(t):
+            self._yaz("HATA: " + vkn_engeli(t) + ".")
+            messagebox.showerror("VKN uyuşmazlığı", vkn_engeli(t) + ".", parent=self.kok)
+            return
         if not t.get("klasor"):
             t = self._klasor_tanimla(t)
             if t is None:
                 return
-        if self.luca is not True and self.gorunur and self.luca_elle:     # elle giriş bekleniyor: pencere yeniden açılmaz
+        if not t.get("luca") and self.luca_firmalar2:   # iki hesabın listesi var: önce eşleme
+            t = self._luca_firma_sor(t)
+            if t is None:
+                self._yaz("Luca firması seçilmedi; rapor düzenlenmedi.")
+                return
+        if luca_hesabi(t) == "ikinci" and t.get("luca"):
+            if self.luca2 is not True:
+                self._yaz("Bu firma Luca ikinci hesabında; ikinci hesaba giriş gerekli.")
+                self.luca_giris_ac(sonra=self._kdvkar_raporu, hesap="ikinci")
+                return
+        elif self.luca is not True and self.gorunur and self.luca_elle:     # elle giriş bekleniyor: pencere yeniden açılmaz
             self.luca_elle = self._kdvkar_raporu
             self._yaz("Açılan tarayıcı penceresinde Luca'ya giriş yapıp 'LUCA MALİ MÜŞAVİR PAKETİ'ni açın; rapor kendiliğinden başlar.")
             return
-        if self.luca is not True:                   # rapor Luca kayıtlarından düzenlenir: önce Luca girişi
+        elif self.luca is not True:                 # rapor Luca kayıtlarından düzenlenir: önce Luca girişi
             self._yaz("KDV ve kâr/zarar raporu Luca kayıtlarından düzenlenir; Luca girişi gerekli.")
             self.luca_giris_ac(sonra=self._kdvkar_raporu)
             return
@@ -4099,8 +4375,11 @@ class Uygulama:
                 self._yaz("Luca firması seçilmedi; rapor düzenlenmedi.")
                 return
         ay, yil = self._donem()
+        if luca_hesabi(t) == "ikinci" and self.luca2 is not True:     # eşleme az önce ikinci hesaba yapıldı
+            self.luca_giris_ac(sonra=self._kdvkar_raporu, hesap="ikinci")
+            return
         firma = {"ad": t["ad"], "klasor": t["klasor"], "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t.get("unvan", ""),
-                 "luca_sirket_id": t.get("luca") or ""}
+                 "luca_sirket_id": t.get("luca") or "", "luca_hesap": luca_hesabi(t)}
         self._alt_goster("gunluk")
         self.isci.gonder("kdv_kar_raporu", firma=firma, ay=ay, yil=yil)
         self.beyan_kosu = True                      # ortak tek-görev kilidi (Başlat kilitli, Durdur açık)
@@ -4162,15 +4441,16 @@ class Uygulama:
             return
         firma_ek = None
         if any(a in LUCA_SORGULARI for a in hedef):
-            if self.luca is not True:
-                self.luca_giris_ac(sonra=self._tekrar)
+            hesap = luca_hesabi(next((x for x in self.tum if x["id"] == self.son_kosu_firma), None))
+            if not self._luca_bagli(hesap):
+                self.luca_giris_ac(sonra=self._tekrar, hesap=hesap)
                 return
             t = self._secili()
             if t and t["id"] == self.son_kosu_firma:    # çalıştırmadan sonra tanımlanan Luca firması eski seçime aktarılır
                 if not t.get("luca"):
                     t = self._luca_firma_sor(t)
                 if t and t.get("luca"):
-                    firma_ek = {"luca_sirket_id": t["luca"]}
+                    firma_ek = {"luca_sirket_id": t["luca"], "luca_hesap": luca_hesabi(t)}
         self._alt_goster("gunluk")
         self._kosu_basla()
         self.isci.gonder("tekrar", firma_ek=firma_ek)
@@ -4353,12 +4633,25 @@ class Uygulama:
         elif tur == "giris_sonuc" and self.giris_p is not None:
             self.giris_p.sonuc(veri)
         elif tur == "luca_giris_sonuc":
-            if veri.get("durum") == "tamam":        # elle başarılı giriş (pencere önceki durum olayıyla kapanmış olabilir)
+            hesap = veri.get("hesap") or "ana"
+            if veri.get("durum") == "tamam" and hesap == "ana":     # elle başarılı giriş (pencere önceki durum olayıyla kapanmış olabilir)
                 tarayici.luca_oto_sifirla()
-            if self.luca_p is not None:
+            if self.luca_p is not None and self.luca_p.hesap == hesap:
                 self.luca_p.sonuc(veri)
-        elif tur == "luca_giris_dogrulama" and self.luca_p is not None:
+        elif tur == "luca_giris_dogrulama" and self.luca_p is not None and self.luca_p.hesap == (veri.get("hesap") or "ana"):
             self.luca_p.dogrulama_goster(veri["resim"], veri.get("mesaj", ""), bool(veri.get("iki_asamali")))
+        elif tur == "luca_firmalar_ikinci" and veri:
+            ilk = not self.luca_firmalar2
+            self.luca_firmalar2 = [(str(i), str(a)) for i, a in veri]
+            try:
+                json_yaz(LUCA_FIRMA_ONBELLEK2, {"guncelleme": datetime.now().strftime("%d.%m.%Y %H:%M"),
+                                                "liste": [list(x) for x in self.luca_firmalar2]})
+            except OSError:
+                pass
+            self._yaz(f"Luca ikinci hesap firma listesi alındı: {len(self.luca_firmalar2)} firma.")
+            self._firma_goster()
+            if ilk:                                 # ilk listede: ada göre eşleme önerisi (kullanıcı onaylar)
+                self.kok.after(500, self._luca2_oneri)
         elif tur == "luca_firmalar" and veri:
             self.luca_firmalar = [(str(i), str(a)) for i, a in veri]
             try:
@@ -4381,15 +4674,16 @@ class Uygulama:
         onceki_luca = self.luca
         self.emk, self.gorunur = veri.get("emukellef"), bool(veri.get("gorunur"))
         self.luca = veri.get("luca")
+        self.luca2 = veri.get("luca2")
         self.mihsap = veri.get("mihsap")
         if onceki_luca is True and self.luca is False:          # Luca oturumu düştü: uygun anda otomatik yeniden giriş
             self.luca_oto_iste = True
         self.son_kontrol = time.time()
         self._durum_goster()
         if self.luca is True:
-            if self.luca_p is not None:             # elle girişle bağlandıysa pencere kapanır
+            if self.luca_p is not None and self.luca_p.hesap == "ana":     # elle girişle bağlandıysa pencere kapanır
                 self.luca_p.sonuc({"durum": "tamam"})
-            else:                                   # görünür tarayıcıda elle giriş algılandı: bekleyen işlem sürer
+            elif self.luca_p is None:               # görünür tarayıcıda elle giriş algılandı: bekleyen işlem sürer
                 self._luca_elle_surdur()
         if self.emk is True:
             self.giris_ertelendi = False

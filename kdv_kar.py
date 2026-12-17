@@ -48,23 +48,35 @@ S0 = D("0")
 BEYAN = re.compile(r"IM\d{6,}")
 
 
-def d(x):
-    """Sayı / '1.234,56' / '1234.56' / boş -> Decimal (2 hane)."""
+def sayi_coz(x):
+    """Tutar hücresi -> Decimal (yuvarlanmamış) ya da None (boş / okunamadı). TEK ortak kural (d ve luca_sorgu._sayi):
+      sayı (int / float / Decimal) olduğu gibi alınır;
+      metinde virgül varsa Türkçe biçimdir: nokta binlik, virgül ondalık ('1.234,56');
+      virgül yoksa: '1.234' / '1.234.567' (nokta + tam üçer hane) belirsizdir, BİNLİK sayılır; bunun dışında nokta ondalıktır
+      ('1234.56', '12.5', '0.123')."""
     if isinstance(x, D):
         v = x
     elif isinstance(x, (int, float)):
         v = D(str(x))
     else:
-        s = str(x or "").strip().replace(" ", "")
+        s = str(x or "").strip().replace(" ", "").replace("\u00a0", "")
         if not s:
-            return S0
+            return None
         if "," in s:
             s = s.replace(".", "").replace(",", ".")
+        elif re.fullmatch(r"[-+]?[1-9]\d{0,2}(\.\d{3})+", s):
+            s = s.replace(".", "")
         try:
             v = D(s)
         except Exception:
-            return S0
-    return v.quantize(D("0.01"), rounding=ROUND_HALF_UP)
+            return None
+    return v if v.is_finite() else None
+
+
+def d(x):
+    """Sayı / '1.234,56' / '1234.56' / boş -> Decimal (2 hane); okunamayan 0 (kural: sayi_coz)."""
+    v = sayi_coz(x)
+    return S0 if v is None else v.quantize(D("0.01"), rounding=ROUND_HALF_UP)
 
 
 def tl(x):
@@ -128,8 +140,51 @@ def _acilis_fisleri(sat, bas):
 
 
 # ================================================================ KDV
+KDV_HESAP = ("190", "191", "391", "360")
+KURUS_HESAP = ("689", "679", "659", "649", "602")      # mahsup fişindeki kuruş (yuvarlama) farkı satırları
+KURUS_SINIR = D("1.00")
+
+
+def mahsup_fisi(ss):
+    """ss: bir fişin TÜM satırları -> KDV mahsup (tahakkuk) fişi mi.
+      1) aynı fişte 391 borç (kapatma) VE 191 alacak (kapatma): tam mahsup (karma fişte ayrım yapılamaz; nadir);
+      2) tek taraflı mahsup: fişin tüm satırları yalnız 190 / 191 / 391 / 360 (+ en çok 1 TL'lik kuruş farkı satırı) ise ve
+         191 alacak <-> 190 borç (satışsız ay: indirilecek KDV devredene aktarılır) ya da
+         391 borç <-> 360 alacak / 190 alacak (alışsız ay: hesaplanan KDV ödenecek KDV'ye aktarılır ya da devredenden düşülür).
+    Cari / stok / gelir-gider satırı içeren ters kayıt, düzeltme ve iade fişleri (120, 320, 153, 600, 610 …) ile yalnız 191 (ya da
+    yalnız 391) alt hesapları arasındaki aktarmalar mahsup sayılmaz: bunlar hesaplanan / indirilecek KDV'den düşülür."""
+    b391 = any(s.ana == "391" and s.borc > 0 for s in ss)
+    a191 = any(s.ana == "191" and s.alacak > 0 for s in ss)
+    if b391 and a191:
+        return True
+    if not (b391 or a191):
+        return False
+    for s in ss:
+        if s.ana in KDV_HESAP:
+            continue
+        if not (s.ana in KURUS_HESAP and max(abs(s.borc), abs(s.alacak)) <= KURUS_SINIR):
+            return False
+    if a191:
+        return any(s.ana == "190" and s.borc > 0 for s in ss)
+    return any((s.ana == "360" and s.alacak > 0) or (s.ana == "190" and s.alacak > 0) for s in ss)
+
+
+def sinif_191(ad):
+    """191 alt hesabının KDV1 satırı: '110' ithalat, '109' sorumlu sıfatıyla / tevkifat (KDV2), '103' iade, '108' diğer.
+    scripts/kdv1_kebir_kontrol._sinif_191 ile AYNI kural: 'TEVKİFATSIZ' adlı hesap tevkifat DEĞİLDİR (108)."""
+    a = re.sub(r"TEVK[İI]FATSIZ", "", str(ad or "").upper())
+    if "İTHAL" in a or "ITHAL" in a:
+        return "110"
+    if "TEVK" in a or "SORUMLU" in a or re.search(r"KDV\s*-?\s*2(?!\d)|2\s*NO", a):
+        return "109"
+    if "İADE" in a or "IADE" in a:
+        return "103"
+    return "108"
+
+
 def _tevkifat_adi(ad):
-    a = str(ad or "").upper().replace("İ", "I")
+    """360 alt hesabı KDV2 (tevkifat / sorumlu sıfatıyla) hesabı mı (tasarım kararı 20.11.2026). 'TEVKİFATSIZ' tevkifat sayılmaz."""
+    a = re.sub(r"TEVK[İI]FATSIZ", "", str(ad or "").upper()).replace("İ", "I")
     return "TEVK" in a or "SORUMLU" in a
 
 
@@ -148,7 +203,7 @@ def kdv2_durumu(mizan_ay, sat, ay, yil, haric=frozenset()):
             if s.t >= ay_bas and s.ana in ("360", "191") and (s.t, s.fis) not in haric:
                 fis[(s.t, s.fis)].append(s)
         for ss in fis.values():
-            karsilik += sum((s.borc for s in ss if s.ana == "191" and _tevkifat_adi(s.ad)), S0)
+            karsilik += sum((s.borc for s in ss if s.ana == "191" and sinif_191(s.ad) == "109"), S0)
             tv = [s for s in ss if s.ana == "360" and s.alacak > 0 and _tevkifat_adi(s.ad)]
             if not tv:
                 continue
@@ -200,13 +255,12 @@ def kdv_durumu(mizan_ay, mizan_yil, sat, ay, yil, donem_bas):
     if sat is not None:
         aylik = [s for s in sat if s.t >= ay_bas]
         acilis = _acilis_fisleri(sat, donem_bas) if ilk_ay else set()
-        fis = collections.defaultdict(list)
+        fis, fis_tum = collections.defaultdict(list), collections.defaultdict(list)
         for s in aylik:
-            if s.ana in ("190", "191", "391", "360"):
+            fis_tum[(s.t, s.fis)].append(s)
+            if s.ana in KDV_HESAP:
                 fis[(s.t, s.fis)].append(s)
-        # KDV mahsup fişi: aynı fişte 391 borç (kapatma) VE 191 alacak (kapatma). Karma fişlerde ayrım yapılamaz (nadir).
-        mahsup = {k for k, ss in fis.items() if k not in acilis and any(s.ana == "391" and s.borc > 0 for s in ss)
-                  and any(s.ana == "191" and s.alacak > 0 for s in ss)}
+        mahsup = {k for k, ss in fis.items() if k not in acilis and mahsup_fisi(fis_tum[k])}
         mahsup_var = bool(mahsup)
         for k, ss in fis.items():
             for s in ss:
@@ -396,6 +450,9 @@ def kar_zarar(sat, yil, ay, oran_v=VERGI_ORANI):
 
 
 # ================================================================ rapor (ekran, PDF ve Excel aynı yapıdan üretilir)
+VARSAYIM_ETIKETI = "  ↳ VARSAYIM: ödenmiş varsayılan KDV2 tevkifatı (indirilecek KDV'ye dahil; ödeme doğrulanmadı)"
+
+
 def rapor_kur(firma, ay, yil, donem_bas, mizan_ay, mizan_yil, kebir_satirlari, notlar=()):
     """Döner: {firma, donem, uretim, ozet: [(etiket, değer, stil)], bolumler: [{baslik, kolonlar, satirlar, stil: {satır no: stil},
     not}], uyarilar: [metin]}. stil: 'kirmizi' | 'yesil' | 'kalin' | ''. Tutarlar biçimlenmiş metindir."""
@@ -412,15 +469,18 @@ def rapor_kur(firma, ay, yil, donem_bas, mizan_ay, mizan_yil, kebir_satirlari, n
             ("ÖDENECEK KDV2 (tevkifat)" if k2["toplam"] > 0 else "KDV2 (tevkifat)", tl(k2["toplam"]) + " TL" if k2["toplam"] > 0 else "yok",
              "kirmizi" if k2["toplam"] > 0 else "")]
     bant = None                                     # en üstte kırmızı bant: (metin, tutar) — stok yetmiyorsa
+    # VARSAYIM (ayrı satırda gösterilir): ayın KDV2 tevkifatı ödenmiş sayılıp indirilecek KDV'nin içinde bırakılan / ona eklenen tutar
+    varsayim = ([[VARSAYIM_ETIKETI, tl(dahil)],
+                 ["  ↳ KDV2 ödenmemişse indirilecek KDV (varsayım hariç)", tl(k["indirilecek"] - dahil)]] if dahil > 0 else [])
     bolumler = [{
         "baslik": f"KDV durumu — {donem}", "kolonlar": ["Kalem", "Tutar (TL)"],
         "satirlar": [["Hesaplanan KDV (391, ay içi)", tl(k["hesaplanan"])],
                      ["İndirilecek KDV (191, ay içi" + (f"; {tl(dahil)} TL KDV2 tevkifatı dahil)" if dahil > 0 else ")"),
-                      tl(k["indirilecek"])],
+                      tl(k["indirilecek"])]] + varsayim + [
                      ["Önceki dönemden devreden KDV (190, ay başı)", tl(k["devreden"])],
                      ["ÖDENECEK KDV (KDV1)" if k["odenecek"] else "SONRAKİ DÖNEME DEVREDEN KDV", tl(abs(k["sonuc"]))]],
-        "stil": {3: "kirmizi" if k["odenecek"] else "yesil"},
-        "not": ("Muhasebe kayıtlarına göre tahmindir. " + ("Ayın KDV2 tevkifatı ödenmiş kabul edilmiş, indirilecek KDV'ye dahil edilmiştir"
+        "stil": {3 + len(varsayim): "kirmizi" if k["odenecek"] else "yesil"},
+        "not": ("Muhasebe kayıtlarına göre tahmindir. " + ("VARSAYIM: ayın KDV2 tevkifatı ödenmiş kabul edilmiş, indirilecek KDV'ye dahil edilmiştir"
                                                            + (" (doğrulanamayan kısım için uyarılara bakın). " if dahil < k2["toplam"] else ". ")
                                                            if dahil > 0 else "")
                 + "İade ve tecil-terkin işlemleri hesaba katılmamıştır. " + ("Luca'da bu ayın KDV mahsup fişi kesilmiş. " if k["mahsup_var"] else
@@ -531,6 +591,7 @@ def rapor_kur(firma, ay, yil, donem_bas, mizan_ay, mizan_yil, kebir_satirlari, n
                              "not": "İthalat olduğu muhasebe kayıtlarıyla (ithal KDV içeren gümrük fişi, beyanname no) doğrulanan 159 alt "
                                     "hesapları stok sayılmıştır."})
     return {"firma": firma, "donem": donem, "uretim": datetime.now().strftime("%d.%m.%Y"), "ozet": ozet, "bolumler": bolumler,
+            "kdv2_varsayim": tl(dahil),
             "uyarilar": uyarilar, "odenecek": bool(k["odenecek"]), "bant": bant}
 
 

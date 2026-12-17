@@ -113,10 +113,12 @@ def _surumler(klasor, ad, uzanti):
     return [p for p in klasor.glob("*" + uzanti) if desen.fullmatch(p.name)]
 
 
-def belge_kaydet(klasor, ad, uzanti, bayt, ayni_mi=None, gunluk=print):
+def belge_kaydet(klasor, ad, uzanti, bayt, ayni_mi=None, gunluk=print, karsilastir=None):
     """Tek dosya kaydı. Aynı içerik (ad + saatli sürümler arasında) varsa yazmaz; farklıysa saatli yeni ad verir.
-    ayni_mi(eski_bayt, yeni_bayt): bayt farklı ama içerik aynı sayılabilecek dosyalar için (ör. PDF meta verisi)."""
-    for p in _surumler(klasor, ad, uzanti):
+    ayni_mi(eski_bayt, yeni_bayt): bayt farklı ama içerik aynı sayılabilecek dosyalar için (ör. PDF meta verisi).
+    karsilastir: içerik karşılaştırması yalnız bu dosyalarla yapılır (None: adın tüm sürümleri). Çağıran "aynı mı" kararını
+    kendisi verdiyse boş liste geçer: eski bir sürüm aynı içerikli olsa da yeni dosya yazılır (A -> B -> A; bkz. luca_kaydet)."""
+    for p in (_surumler(klasor, ad, uzanti) if karsilastir is None else karsilastir):
         try:
             eski = p.read_bytes()
             if eski == bayt or (ayni_mi and ayni_mi(eski, bayt)):
@@ -335,13 +337,31 @@ def beyanname_kaydet(firma, klasor, belge, gunluk=print):
     return belge_kaydet(hedef, ad, ".pdf", belge["bayt"], ayni_mi=ayni_mi, gunluk=gunluk)
 
 
+VERILMEMIS_AD = re.compile(r"taslak|onay\s*bekl", re.I)      # '… Beyanname Taslak (VKN …).pdf', '… Onay Bekliyor (beyan …).pdf'
+
+
+def verilmis_beyanname_adi(dosya_adi, tur):
+    """Dosya adı, VERİLMİŞ (onaylanmış) bir <tur> beyannamesi PDF'i mi. Adında 'Taslak' ya da 'Onay Bekliyor' geçen dosya
+    verilmiş sayılmaz (Luca taslağı / henüz onaylanmamış gönderim); tahakkuk, hizmet listesi vb. de beyanname değildir."""
+    a = str(dosya_adi or "")
+    return bool(re.search(rf"(?<![0-9A-Za-z]){tur}\s+Beyanname(?![0-9A-Za-z])", a, re.I)) and not VERILMEMIS_AD.search(a)
+
+
 def verilen_beyannameler(klasor, yil, ay):
-    """Dönemin kayıtlı BEYANNAME PDF'leri hangi türlerde var -> ['KDV1', 'KDV2', 'MUHSGK'] içinden bulunanlar.
+    """Dönemin kayıtlı VERİLMİŞ BEYANNAME PDF'leri hangi türlerde var -> ['KDV1', 'KDV2', 'MUHSGK'] içinden bulunanlar
+    (taslak / onay bekleyen sayılmaz; bkz. verilmis_beyanname_adi). Pano ve dönem notu bu işlevi kullanır.
     Yalnız okur; klasör açmaz. (KDV: dönemin 04_Beyannameler'i; MUHSGK: Beyannameler\\MUHSGK\\<YYYY-AA>.)"""
     try:
         firma = firma_klasoru(klasor)
     except (ValueError, OSError):
         return []
+    bulunan = verilen_beyanname_turleri(firma, yil, ay)
+    return [t for t in ("KDV1", "KDV2", "MUHSGK") if t in bulunan]
+
+
+def verilen_beyanname_turleri(firma, yil, ay):
+    """firma: firma klasörünün YOLU -> dönemin verilmiş beyanname PDF türleri (küme). Yalnız okur."""
+    firma = Path(firma)
     bulunan = set()
     for hedef, turler in ((firma / "KDV" / f"{yil}-{ay:02d}" / "04_Beyannameler", ("KDV1", "KDV2")),
                           (firma / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}", ("MUHSGK",))):
@@ -350,9 +370,9 @@ def verilen_beyannameler(klasor, yil, ay):
         except OSError:
             continue
         for tur in turler:
-            if any(re.search(rf"(?<![0-9A-Za-z]){tur}\s+Beyanname(?![0-9A-Za-z])", a, re.I) for a in adlar):
+            if any(verilmis_beyanname_adi(a, tur) for a in adlar):
                 bulunan.add(tur)
-    return [t for t in ("KDV1", "KDV2", "MUHSGK") if t in bulunan]
+    return bulunan
 
 
 # ================================================================ E-fatura / e-arşiv PDF/XML
@@ -511,27 +531,58 @@ LUCA_KLASORU = "Luca"        # 01_Kaynaklar altında mizan dosyalarının klasö
 
 
 def _xlsx_hucre_ozeti(bayt):
-    """Excel'in ilk sayfasındaki hücre değerlerinin özeti. Luca aynı raporu her indirmede farklı baytla üretir
-    (hücreler aynı); 'aynı içerik' karşılaştırması bu yüzden hücreler üzerinden yapılır."""
+    """Excel'in TÜM sayfalarının (ad, sıra ve hücre değerleri) özeti. Luca aynı raporu her indirmede farklı baytla üretir
+    (hücreler aynı); 'aynı içerik' karşılaştırması bu yüzden hücreler üzerinden yapılır. Yalnız ilk sayfaya bakılmaz: ilk sayfası
+    aynı, sonraki sayfası farklı iki dosya AYNI sayılmaz (eski kebirin silinme kararı da bu özete dayanır). Okunamayan dosya hata verir."""
     import warnings
     from openpyxl import load_workbook
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         wb = load_workbook(io.BytesIO(bayt), read_only=True)
     try:
-        ws = wb.worksheets[0]
-        ws.reset_dimensions()                    # Luca dosyalarında boyut bilgisi yanlış (A1)
         h = hashlib.sha256()
-        for r in ws.iter_rows(values_only=True):
-            h.update(repr(r).encode("utf-8"))
+        for i, ad in enumerate(wb.sheetnames):
+            ws = wb[ad]
+            h.update(f"\x00sayfa {i}\x00{ad!r}\x00".encode("utf-8"))     # sayfanın sırası ve adı
+            if not hasattr(ws, "iter_rows"):     # grafik sayfası: hücre yok, yalnız adı ve sırası özete girer
+                continue
+            if hasattr(ws, "reset_dimensions"):
+                ws.reset_dimensions()            # Luca dosyalarında boyut bilgisi yanlış (A1)
+            for r in ws.iter_rows(values_only=True):
+                h.update(repr(r).encode("utf-8"))
         return h.hexdigest()
     finally:
         wb.close()
 
 
+def _indirme_sirasi(p):
+    """Luca dosyasının indirme sırası: adındaki '(indirme GG.AA.YYYY)' + varsa '(SS-DD-SN[-n])' eki (scripts/kdv_ortak.en_yeni_kebir
+    ile aynı kural: saatsiz ad o günün ilk indirmesidir, saati dosya zamanından alınır). Ad kalıba uymuyorsa dosya zamanı."""
+    try:
+        mt = p.stat().st_mtime
+    except OSError:
+        mt = 0.0
+    m = re.search(r"\(indirme (\d{2})\.(\d{2})\.(\d{4})\)(?: \((\d{2})-(\d{2})-(\d{2})(?:-(\d+))?\))?", p.name)
+    if not m:
+        return (datetime.fromtimestamp(mt), 0, mt)
+    g, a, y, s, d, n, sira = m.groups()
+    try:
+        if s is None:
+            z = datetime.fromtimestamp(mt)
+            if (z.year, z.month, z.day) != (int(y), int(a), int(g)):
+                z = datetime(int(y), int(a), int(g))
+        else:
+            z = datetime(int(y), int(a), int(g), int(s), int(d), int(n))
+    except ValueError:
+        return (datetime.fromtimestamp(mt), 0, mt)
+    return (z, int(sira or 0), mt)
+
+
 def luca_kaydet(firma, klasor, yil, ay, tur, bayt, bas, bit, gunluk=print):
     """tur: 'kebir' | 'mizan' | 'hesap_plani' | 'utts' | 'esmm_alis' | 'esmm_satis' | 'bordro'; bas/bit: raporun tarih aralığı (date). Döner: (yol, 'yeni'|'ayni'|'yeni_ad').
-    Aynı aralığın daha önce (başka gün de olsa) indirilmiş AYNI içerikli dosyası varsa yeniden yazılmaz; hiçbir dosyanın üzerine yazılmaz."""
+    Yalnız EN YENİ indirme aynı içerikliyse yeniden yazılmaz (A -> B -> A'da son A da kaydedilir: kontroller en yeni dosyayı okur).
+    Kebirde ayrıca en yeni dosyanın BUGÜN indirilmiş olması aranır: içeriği değişmeyen kebir ertesi gün yeniden indirilince yeni
+    dosya oluşur (kapanış kapısının 24 saat tazelik kuralı dosya adındaki indirme zamanına bakar). Hiçbir dosyanın üzerine yazılmaz."""
     if tur == "kebir":
         hedef = donem_klasoru(klasor, yil, ay, "01_Kaynaklar", "Kebirler", gunluk=gunluk)
         on_ek = temiz_ad(f"{firma} Luca Defteri Kebir {bas:%Y-%m-%d}_{bit:%Y-%m-%d}")
@@ -556,17 +607,49 @@ def luca_kaydet(firma, klasor, yil, ay, tur, bayt, bas, bit, gunluk=print):
     else:
         raise ValueError(tur)
     ozet = _xlsx_hucre_ozeti(bayt)
-    for p in sorted(hedef.glob("*.xlsx")):
-        if p.name.startswith(on_ek + " (indirme "):
-            try:
-                if _xlsx_hucre_ozeti(p.read_bytes()) == ozet:
-                    return p, "ayni"
-            except Exception:
-                continue
-    def ayni(eski, _yeni):
-        try:
-            return _xlsx_hucre_ozeti(eski) == ozet
-        except Exception:                           # bozuk/yarım eski dosya: aynı sayılmaz, yeni adla kaydedilir
-            return False
     ad = temiz_ad(f"{on_ek} (indirme {datetime.now():%d.%m.%Y})")
-    return belge_kaydet(hedef, ad, ".xlsx", bayt, ayni_mi=ayni, gunluk=gunluk)
+    try:
+        aile = [p for p in hedef.glob("*.xlsx") if p.name.startswith(on_ek + " (indirme ")]
+        # kebirde "en yeni", klasördeki TÜM kebirler arasında aranır (kontroller tarih aralığına bakmadan en yeni kebiri seçer)
+        rakipler = [p for p in hedef.glob("*.xlsx") if not p.name.startswith("~$")] if tur == "kebir" else aile
+        en_yeni = max(rakipler, key=_indirme_sirasi, default=None)
+    except OSError:
+        aile, en_yeni = [], None
+    if en_yeni is not None and en_yeni in aile and (tur != "kebir" or en_yeni in _surumler(hedef, ad, ".xlsx")):
+        try:
+            if _xlsx_hucre_ozeti(en_yeni.read_bytes()) == ozet:
+                return en_yeni, "ayni"
+        except Exception:                           # bozuk/yarım eski dosya: aynı sayılmaz, yeni adla kaydedilir
+            pass
+    # içerik kararı yukarıda verildi: eski bir sürüm aynı içerikli olsa da yeni dosya yazılır (belge_kaydet yeniden karşılaştırmaz)
+    sonuc = belge_kaydet(hedef, ad, ".xlsx", bayt, gunluk=gunluk, karsilastir=())
+    if tur == "kebir":
+        kebir_tekrarlarini_sil(sonuc[0], aile, ozet, gunluk=gunluk)
+    return sonuc
+
+
+def kebir_tekrarlarini_sil(yeni, aile, ozet, gunluk=print):
+    """Yeni kebir yazıldıktan sonra AYNI tarih aralığındaki (aile) eski kebirlerden hücre içeriği yeniyle birebir aynı olanları siler
+    (kullanıcı kararı 13.12.2026: değişmeyen kebirin günlük kopyaları birikmesin). Karşılaştırma TÜM sayfaların adı, sırası ve
+    hücreleri üzerindendir (_xlsx_hucre_ozeti); eşdeğerliği doğrulanamayan, içeriği farklı ya da okunamayan dosyaya dokunulmaz;
+    yeni dosya diskte ve aynı içerikte değilse hiçbir şey silinmez. Döner: silinen dosya adları."""
+    silinen = []
+    try:
+        yeni = Path(yeni)
+        if not yeni.is_file() or _xlsx_hucre_ozeti(yeni.read_bytes()) != ozet:
+            return silinen
+    except Exception:
+        return silinen
+    for p in aile:
+        if p == yeni or not p.is_file():
+            continue
+        try:
+            if _xlsx_hucre_ozeti(p.read_bytes()) != ozet:
+                continue
+            p.unlink()
+            silinen.append(p.name)
+        except Exception as e:                      # açık/kilitli dosya: kalsın
+            gunluk(f"Aynı içerikli eski kebir silinemedi ({p.name}): {e}")
+    if silinen:
+        gunluk(f"Aynı içerikli eski kebir silindi ({len(silinen)}): " + ", ".join(silinen))
+    return silinen

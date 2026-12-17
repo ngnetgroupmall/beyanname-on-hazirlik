@@ -5,7 +5,8 @@ ACİL, son indirme); bir firmaya tıklayınca ayrıntı ve sorgu seçimi sağdak
 
 Bu modül kendi iş mantığı taşımaz: Uygulama'nın (onhazirlik.py) durum değişkenlerini ve işlevlerini kullanır (aynı BooleanVar'lar,
 aynı Başlat/Durdur, aynı toplu işler). Veriler yalnız OKUNUR: önceki indirmeler (onceki_durumu), dönemin beyanname PDF'leri
-('Taslak' adlılar verilmiş sayılmaz) ve varsa Beyanname Takip verisi (02_Raporlar\\takip_verisi.json). Bilinmeyen durum '—' kalır.
+('Taslak' adlılar verilmiş sayılmaz) ve varsa Beyanname Takip verisi (02_Raporlar\\takip_verisi.json). Bilinmeyen durum '—' kalır;
+yalnız MUHSGK'da, firma bilgisinde MuhSGK aylık (ya da çeyrek sonunda 3 aylık) ise vadesi gelmemiş dönem 'bekliyor' görünür.
 """
 import json
 import re
@@ -13,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 
+import cikti
 import firma_bilgi
 from datetime import date, timedelta
 from pathlib import Path
@@ -43,18 +45,9 @@ def _gun(d):
 
 
 def _beyan_pdfleri(firma_k, ay, yil):
-    """Dönemin VERİLMİŞ beyanname PDF türleri (adında 'Taslak' geçenler sayılmaz)."""
-    bulunan = set()
-    for hedef, turler in ((firma_k / "KDV" / f"{yil}-{ay:02d}" / "04_Beyannameler", ("KDV1", "KDV2")),
-                          (firma_k / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}", ("MUHSGK",))):
-        try:
-            adlar = [p.name for p in hedef.glob("*.pdf")] if hedef.is_dir() else []
-        except OSError:
-            continue
-        for tur in turler:
-            if any(re.search(rf"(?<![0-9A-Za-z]){tur}\s+Beyanname(?![0-9A-Za-z])", a, re.I) and not re.search(r"taslak", a, re.I) for a in adlar):
-                bulunan.add(tur)
-    return bulunan
+    """Dönemin VERİLMİŞ beyanname PDF türleri (adında 'Taslak' / 'Onay Bekliyor' geçenler sayılmaz).
+    Tek kural cikti.verilmis_beyanname_adi'ndadır; dönem notu (onceki_durumu) da aynı işlevi kullanır."""
+    return cikti.verilen_beyanname_turleri(firma_k, yil, ay)
 
 
 def _takip(donem_klasoru, ay, yil):
@@ -68,9 +61,14 @@ def _takip(donem_klasoru, ay, yil):
     return {b["tur"]: b for b in d["beyanlar"] if isinstance(b, dict) and b.get("tur") in BEYAN_TURLERI}
 
 
-def beyan_hucresi(tur, ay, yil, pdf, takip, bugun=None, kdv2_odenen=None):
+KDV2_ODEME_GORULDU = "Ödeme var?"              # kısa hücre etiketi: ödeme görüldü, borç (tahakkuk) doğrulanmadı
+
+
+def beyan_hucresi(tur, ay, yil, pdf, takip, bugun=None, kdv2_odenen=None, muhsgk_donem=None):
     """-> (yazı, biçim, bekliyor mu). Bilinmeyen durum '—' (gri) kalır; PDF yokluğu tek başına 'bekliyor' sayılmaz.
-    kdv2_odenen: KDV 2 Ödeme Sorgulama'da bu vergi dönemi için görülen 4017 ödemelerinin toplamı (damga dahil olabilir)."""
+    kdv2_odenen: KDV 2 Ödeme Sorgulama'da bu vergi dönemi için görülen 4017 ödemelerinin toplamı (damga dahil olabilir).
+    KDV2 borcu (takip verisindeki 'odenecek') bilinmiyorken görülen ödeme 'Ödendi' SAYILMAZ: KDV2_ODEME_GORULDU (mavi) yazılır;
+    Beyanname Takip paneli de (scripts/takip_gonder.kdv2_odendi) borç bilinmeden 'ödendi' işaretlemez."""
     bugun = bugun or date.today()
     t = takip.get(tur)
     if t and str(t.get("beyan_durum") or "") == "yok":
@@ -80,9 +78,13 @@ def beyan_hucresi(tur, ay, yil, pdf, takip, bugun=None, kdv2_odenen=None):
             odenecek = float((t or {}).get("odenecek") or 0)
         except (TypeError, ValueError):
             odenecek = 0
-        if odenecek and kdv2_odenen + 1 < odenecek:
-            return "Kısmi ödeme", "sari", True
-        return "Ödendi", "koyu", False
+        if odenecek > 0:
+            if kdv2_odenen + 1 < odenecek:
+                return "Kısmi ödeme", "sari", True
+            return "Ödendi", "koyu", False
+        if t and str(t.get("odeme_durum") or "") == "odendi":       # takip verisi ödemeyi zaten doğrulamış
+            return "Ödendi", "koyu", False
+        return KDV2_ODEME_GORULDU, "mavi", False
     if t:
         bd, od = str(t.get("beyan_durum") or ""), str(t.get("odeme_durum") or "")
         if bd == "verildi" or tur in pdf:
@@ -94,18 +96,34 @@ def beyan_hucresi(tur, ay, yil, pdf, takip, bugun=None, kdv2_odenen=None):
         return ("Süre geçti", "kirmizi", True) if sg < bugun else (_gun(sg), "sari", True)
     if tur in pdf:
         return "Verildi", "koyu", False
+    # Takip verisi ve verilmiş PDF yok: GİB mükellefiyetinde (firma bilgisi) MuhSGK bu dönem için zorunluysa
+    # vadesi geçmemiş dönemde "bekliyor" göster (kullanıcı kararı 14.12.2026). Vadesi geçmiş dönem '—' kalır
+    # (PDF'i klasörde olmayan eski beyanlar yanlışlıkla 'Süre geçti' görünmesin).
+    if tur == "MUHSGK" and muhsgk_donem in ("Aylık", "3 Aylık"):
+        if muhsgk_donem == "Aylık" or ay % 3 == 0:
+            sg = vade(tur, ay, yil)
+            if sg >= bugun:
+                return _gun(sg), "sari", True
     return "—", "bos", False
 
 
-def satir_oku(oh, t, ay, yil, kok):
-    """Bir firmanın pano satırı (yalnız okur). oh: onhazirlik modülü (onceki_durumu, SORGULAR, LUCA_SORGULARI, cikti)."""
+def muhsgk_donemi(klasor):
+    """Firma bilgisindeki (GİB mükellefiyet) MuhSGK dönemi: 'Aylık', '3 Aylık', 'Sorumlu Değil' ya da None."""
+    b = firma_bilgi.oku(klasor) if klasor else None
+    return next((v.get("donem") for v in (b or {}).get("vergi_turleri") or [] if v.get("vergi") == "MuhSGK"), None)
+
+
+def satir_oku(oh, t, ay, yil, kok, kimlik=None):
+    """Bir firmanın pano satırı (yalnız okur). oh: onhazirlik modülü (onceki_durumu, SORGULAR, LUCA_SORGULARI, cikti).
+    kimlik: oh.firma_kimligi(t, tüm liste); verilmezse yalnız bu kaydın E-Mükellef no'su ve VKN'si kullanılır."""
+    kimlik = kimlik or {"emukellef_id": t["id"], "vkn": t.get("vkn") or ""}
     s = {"id": t["id"], "ad": t.get("ad") or oh.kisa_ad_oner(t["unvan"]), "unvan": t["unvan"], "vkn": t.get("vkn") or "",
          "klasor": t.get("klasor"), "luca_id": t.get("luca") or "", "sonuclar": {}, "acil": [], "fatura": 0, "son": "", "kok": kok,
          "beyan": {}, "okuma_hatasi": ""}
     if t.get("klasor"):
         try:
             with oh._ONCEKI_KILIT:
-                v = oh.onceki_durumu(t["klasor"], ay, yil)
+                v = oh.onceki_durumu(t["klasor"], ay, yil, kimlik=kimlik)
             s["sonuclar"] = {a: o["durum"] for a, o in (v.get("sonuclar") or {}).items()}
             s["acil"] = [oh.KISA_AD.get(a, a) for a, o in (v.get("sonuclar") or {}).items() if o.get("acil")]
             s["fatura"], s["son"] = v.get("fatura") or 0, v.get("son") or ""
@@ -120,8 +138,9 @@ def satir_oku(oh, t, ay, yil, kok):
             pdf, takip, odenen = set(), {}, None
     else:
         pdf, takip, odenen = set(), {}, None
+    muhsgk_donem = muhsgk_donemi(t.get("klasor"))
     for tur in BEYAN_TURLERI:
-        s["beyan"][tur] = beyan_hucresi(tur, ay, yil, pdf, takip, kdv2_odenen=odenen)
+        s["beyan"][tur] = beyan_hucresi(tur, ay, yil, pdf, takip, kdv2_odenen=odenen, muhsgk_donem=muhsgk_donem)
     return s
 
 
@@ -509,13 +528,14 @@ class Pano(tk.Frame):
         sira, ay, yil, kok = self.okuma_sira, self.uyg.ay_no, self.uyg.yil_no, str(self.oh.cikti.FIRMALAR)
         kuyruk, oh = self.uyg.olaylar, self.oh
         firmalar = [dict(t) for t in firmalar]      # iş parçacığı arayüz listesine dokunmaz
+        kimlikler = {t["id"]: oh.firma_kimligi(t, self.uyg.tum) for t in firmalar}
 
         def calis():
             satirlar = []
             for t in firmalar:
                 if sira != self.okuma_sira or str(oh.cikti.FIRMALAR) != kok:
                     return                          # eskimiş istek ya da kayıt klasörü değişti
-                satirlar.append(satir_oku(oh, t, ay, yil, kok))
+                satirlar.append(satir_oku(oh, t, ay, yil, kok, kimlikler.get(t["id"])))
             kuyruk.put(("pano_veri", {"sira": sira, "donem": (ay, yil), "kok": kok, "tam": tam, "satirlar": satirlar}))
         threading.Thread(target=calis, name="pano-okuma", daemon=True).start()
 
