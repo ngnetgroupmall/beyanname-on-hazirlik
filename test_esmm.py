@@ -55,7 +55,7 @@ def test_tutarlar_tek_kaynak():
 def test_tablo_ve_ozet():
     liste = [satir("ABC1", "30/10/2026"), satir("ABC2", "05/11/2026", unvan="AHMET"), satir("ABC3", "15/11/2026", fis="12"),
              satir("ABC4", "03/12/2026"), satir("ABC5", "20/11/2026", iptal="İptal")]
-    d = {"ABC1": DETAY, "ABC2": DETAY, "ABC3": DETAY, "ABC5": DETAY}
+    d = {"abc1": DETAY, "abc2": DETAY, "abc3": DETAY, "abc5": DETAY}       # anahtar: ETTN (satir() ettn'i = küçük harf belge no)
     kol, t = q.esmm_tablosu(liste, d, 11, 2026)
     assert kol[13] == "Dönem" and [r[13] for r in t] == ["önceki ay", "beyan ayı", "beyan ayı", "beyan ayı", "sonraki ay"]
     assert t[0][3] == ""                                       # '?????' ünvan boş gösterilir
@@ -78,7 +78,7 @@ def test_kebirde_elle_kayitli():
     ev = q.kebir_evraklari(kebir)
     assert ev == {"ABC2026000000002": {"1044"}}
     liste = [satir("ABC2026000000001", "30/10/2026"), satir("ABC2026000000002", "30/11/2026")]
-    kol, t = q.esmm_tablosu(liste, {"ABC2026000000002": DETAY}, 11, 2026, ev)
+    kol, t = q.esmm_tablosu(liste, {"abc2026000000002": DETAY}, 11, 2026, ev)
     assert t[1][15] == "1044" and t[0][15] == ""
     durum, m = q.esmm_ozet(t, "alis", 11, 2026, kebir_var=True)
     assert "1 muhasebeleşmiş, 0 muhasebeleşmemiş" in m and "kebirde elle kayıtlı" in m and "UYARI: önceki ay" in m
@@ -93,7 +93,7 @@ def test_tekillestir():
 def test_xlsx():
     import io
     from openpyxl import load_workbook
-    kol, t = q.esmm_tablosu([satir("ABC2", "05/11/2026")], {"ABC2": DETAY}, 11, 2026)
+    kol, t = q.esmm_tablosu([satir("ABC2", "05/11/2026")], {"abc2": DETAY}, 11, 2026)
     ws = load_workbook(io.BytesIO(q.esmm_xlsx(kol, t, "başlık"))).active
     assert ws.cell(2, 1).value == "Tarih" and ws.cell(3, 5).value == 7500
 

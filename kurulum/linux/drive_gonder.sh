@@ -7,8 +7,13 @@ set -euo pipefail
 PROG="$(cd "$(dirname "$0")/../.." && pwd)"
 PY="${BOH_PY:-$HOME/boh-venv/bin/python}"
 UZAK="${BOH_DRIVE:-gdrive:}"
-read -r KAYNAK VERI < <(cd "$PROG" && "$PY" -c "import ayar, sistem; print(ayar.kayit_koku()[0] or ayar.VARSAYILAN_KOK, sistem.veri_klasoru())")
-[ -d "$KAYNAK" ] || { echo "kayit koku yok: $KAYNAK"; exit 1; }
+# yollar ayri satirda: bosluklu klasor adi bolunmesin
+mapfile -t YOLLAR < <(cd "$PROG" && "$PY" -c "import ayar, sistem; print(ayar.kayit_koku()[0] or ayar.VARSAYILAN_KOK); print(sistem.veri_klasoru())")
+KAYNAK="${YOLLAR[0]:-}"; VERI="${YOLLAR[1]:-}"
+[ -n "$VERI" ] && [ -d "$KAYNAK" ] || { echo "kayit koku yok: $KAYNAK"; exit 1; }
+case "$(realpath -m "$VERI")/" in
+    "$(realpath "$KAYNAK")"/*) echo "veri klasoru kayit kokunun altinda: sifre kasasi/profil gonderilmesin diye durduruldu"; exit 1;;
+esac
 mkdir -p "$VERI"
 exec 9>"$VERI/drive_gonder.lock"
 flock -n 9 || { echo "baska kopya calisiyor"; exit 0; }

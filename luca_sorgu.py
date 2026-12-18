@@ -580,6 +580,13 @@ def _esmm_donem(tarih, ay, yil):
     return f"{t:%m.%Y}"
 
 
+def esmm_anahtari(b):
+    """Makbuzun kimliği: ETTN; yoksa (karşı taraf VKN/TCKN, belge no). Belge no TEK BAŞINA kimlik değildir: iki ayrı serbest
+    meslek erbabı aynı numarayı kullanabilir."""
+    return (str(b.get("ettn") or "").split("#")[0].strip().lower()
+            or (str(b.get("alici_vkn_tckn") or "").strip(), str(b.get("belge_numarasi") or "")))
+
+
 def esmm_tekillestir(liste):
     """Aynı makbuzun (ETTN; yoksa VKN + belge no) tekrar eden satırlarını teke indirir; fiş no dolu olan tutulur. Döner: (liste, mükerrer)"""
     gruplar, sira = {}, []
@@ -608,12 +615,12 @@ def kebir_evraklari(satirlar):
 
 
 def esmm_tablosu(liste, detaylar, ay, yil, kebir_ev=None):
-    """liste: akilli_entegrasyon_listesi satırları; detaylar: {belge no: detay}; kebir_ev: kebir_evraklari() (None: kebir yok).
+    """liste: akilli_entegrasyon_listesi satırları; detaylar: {esmm_anahtari: detay}; kebir_ev: kebir_evraklari() (None: kebir yok).
     Döner: (kolonlar, tablo)"""
     tablo = []
     for b in liste:
         no = str(b.get("belge_numarasi") or "")
-        t = esmm_tutarlari(detaylar.get(no))
+        t = esmm_tutarlari(detaylar.get(esmm_anahtari(b)))
         brut, oran, kdv, stopaj, tev, net = t if t else ("", "", "", "", "", "")
         unvan = str(b.get("alici_unvan_ad_soyad") or "").strip(" -")
         tablo.append([str(b.get("belge_tarihi") or ""), no, str(b.get("alici_vkn_tckn") or ""), "" if re.fullmatch(r"\?+", unvan) else unvan,
@@ -717,7 +724,7 @@ def _esmm_calistir(ctx, pg, sirket_id, donem_id, ay, yil, yon, ad, gunluk, iptal
         d, h = luca.ae_esmm_detay(fr, b, tur, sirket_id, donem_id)
         no = str(b.get("belge_numarasi") or "")
         if d:
-            detaylar[no] = d
+            detaylar[esmm_anahtari(b)] = d
         else:
             alinamayan.append(f"{no}: {h}")
         time.sleep(0.3)
@@ -729,16 +736,20 @@ def _esmm_calistir(ctx, pg, sirket_id, donem_id, ay, yil, yon, ad, gunluk, iptal
     if unvansiz and not yaz:
         notlar.append(f"{len(unvansiz)} makbuzda ünvan '?????' (GİB'den Getir kapalı olduğundan Unvan Sorgula yapılmadı).")
     elif unvansiz:
-        dogru = set()
+        dogru, supheli = set(), set()
         for b in unvansiz:
-            d = detaylar.get(str(b.get("belge_numarasi") or ""))
+            d = detaylar.get(esmm_anahtari(b))
             if not d:
+                supheli.add(str(b.get("belge_numarasi") or ""))
                 continue
             karsi, kendi = (d["tedarikci"], d["musteri"]) if yon == "alis" else (d["musteri"], d["tedarikci"])
             vkn = str(b.get("alici_vkn_tckn") or "").strip()
             if vkn.lstrip("0") == str(karsi.get("vkn") or "").lstrip("0") and vkn.lstrip("0") != str(kendi.get("vkn") or "").lstrip("0"):
                 dogru.add(str(b.get("belge_numarasi") or ""))
-        atlanan = len(unvansiz) - len(dogru)
+            else:
+                supheli.add(str(b.get("belge_numarasi") or ""))
+        dogru -= supheli
+        atlanan = sum(1 for b in unvansiz if str(b.get("belge_numarasi") or "") not in dogru)
         if dogru:
             u = luca.ae_unvan_sorgula(fr, tur, sirket_id, donem_id, liste, vkn_izinli=dogru)
             notlar.append(f"Unvan Sorgula: {u['yazilan']} makbuza ünvan yazıldı"

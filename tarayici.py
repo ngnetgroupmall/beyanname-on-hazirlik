@@ -1374,9 +1374,16 @@ class Isci:
             d = luca.donem_bilgisi(self.ctx, pg, sid, donem_id)
             d_bas, d_bit = luca_sorgu._donem_tarihi(d, "donem_bas"), luca_sorgu._donem_tarihi(d, "donem_bit")
             for bas, bit in araliklar:
-                if d_bas and d_bit and not (d_bas <= bas and bit <= d_bit):
-                    notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y} Luca'da açık mali dönemin dışında; bu aralık getirilmedi.")
-                    continue
+                if d_bas and d_bit:                 # ay ortasında başlayan/biten mali dönemde aralığın dönem içindeki kısmı getirilir
+                    k_bas, k_bit = max(bas, d_bas), min(bit, d_bit)
+                    if k_bas > k_bit:
+                        notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y} Luca'da açık mali dönemin dışında; bu aralık getirilmedi.")
+                        if bas.month == ay:         # beyan ayının kendisi getirilmedi: liste eksik
+                            sorun = True
+                        continue
+                    if (k_bas, k_bit) != (bas, bit):
+                        notlar.append(f"Mali dönem {d_bas:%d.%m.%Y}–{d_bit:%d.%m.%Y}: {k_bas:%d.%m}–{k_bit:%d.%m.%Y} getiriliyor.")
+                    bas, bit = k_bas, k_bit
                 if bitis is not None:
                     kalan = bitis - time.monotonic()
                     if kalan < 60:
@@ -1919,18 +1926,21 @@ class Isci:
                            "hata": "ikinci Luca hesabında yalnız okuma işleri (durum, ekran) yapılır; yazma, robot, js ve betik kapalı"}})
                 return
             return self._yan_al()._g_luca_islem(istek)
+        basladi = False
         try:
             if self.ctx is None or luca.luca_sayfasi(self.ctx) is None:
                 raise luca.LucaHatasi("Luca penceresi açık değil (Luca girişi gerekiyor)")
+            basladi = True
             ozet = luca_islem.calistir(self.ctx, istek, self._log, self._iptal_mi)
             if ozet.get("durum") == "hata" and not self._luca_kontrol():
                 ozet["hata"] = "Luca oturumu düşmüş olabilir: " + str(ozet.get("hata"))
                 self._luca_guncelle(sessiz=True)
                 self._durum_bildir()
-        except luca.Iptal:
-            ozet = {"durum": "hata", "hata": "iptal edildi"}
+        except luca.Iptal:                          # belirsiz: yazma isteği gitmiş olabilir (havuz işçisiyle aynı kural)
+            ozet = {"durum": "hata", "hata": "iptal edildi", "belirsiz": basladi and bool(istek.get("yazma"))}
         except Exception as e:
-            ozet = {"durum": "hata", "hata": f"{type(e).__name__}: {str(e).splitlines()[0][:400] if str(e) else ''}"}
+            ozet = {"durum": "hata", "hata": f"{type(e).__name__}: {str(e).splitlines()[0][:400] if str(e) else ''}",
+                    "belirsiz": basladi and bool(istek.get("yazma"))}
         self._olay("luca_islem_sonuc", {"id": istek.get("id"), "ozet": ozet})
 
     def _g_baslat(self, secim):
@@ -2098,7 +2108,7 @@ class Isci:
             if sorunlu:
                 mesaj += f" Sorunlu firmalar: {', '.join(sorunlu[:10])}."
             bilgi.update(durum="hata" if (hatalar or sorunlu) else ("veri" if kayitlar else "kayit_yok"),
-                         mesaj=mesaj if kayitlar else f"{donem} için E-Mükellef listesinde bildirge yok.")
+                         mesaj=mesaj if kayitlar or hatalar else f"{donem} için E-Mükellef listesinde bildirge yok.")
         except emukellef.OturumYok as e:
             self.oturum = False
             self._durum_bildir()

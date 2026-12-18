@@ -36,14 +36,17 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-import sistem
+try:
+    import sistem
+except Exception:                            # yarım kalan güncelleme: sistem.py henüz yok/bozuk; geri alma yine çalışabilmeli
+    sistem = None
 
 DEPO = "ngnetgroupmall/beyanname-on-hazirlik"                                    # GitHub deposu: "kullanici/depo" (boşsa güncelleme denetlenmez)
 DAL = "main"
 # kurulum paketi (zip) deponun ayrı "paket" dalında durur; yeni paket gerektiğinde kullanıcıya bu adres verilir
 PAKET_ADRESI = f"https://github.com/{DEPO}/raw/paket/Beyanname-On-Hazirlik.zip"
 KLASOR = Path(__file__).resolve().parent
-VERI = sistem.veri_klasoru()
+VERI = sistem.veri_klasoru() if sistem else Path(os.environ.get("KDV_VERI_KLASORU") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KdvOnHazirlik")
 PAKET = KLASOR.parent / "paket.json"         # yalnız taşınabilir pakette bulunur; güncellemeyle DEĞİŞMEZ
 MANIFEST = KLASOR / "surum.json"
 GUNLUK = KLASOR / "guncelleme_gunlugu.json"  # varsa: güncelleme yarım kaldı ya da yeni sürüm henüz açılıp onaylanmadı
@@ -71,7 +74,12 @@ def kilit_al():
     VERI.mkdir(parents=True, exist_ok=True)
     f = open(VERI / "program.lock", "a+")
     try:
-        sistem.dosya_kilidi(f)
+        if sistem:
+            sistem.dosya_kilidi(f)
+        else:                                       # yalnız yarım güncellemede (taşınabilir paket Windows'tadır)
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         f.close()
         return None
@@ -209,12 +217,6 @@ def _geri_yukle(g):
     eklenen, degisen = g.get("eklenen"), g.get("degisen")
     yeni_surum, eski_surum = str(g.get("yeni") or ""), str(g.get("eski") or "")
     eski_ozet = None                                # gerekince okunur
-    for ad in eklenen if isinstance(eklenen, list) else []:
-        if isinstance(ad, str) and DOSYA_ADI.fullmatch(ad):
-            try:
-                (KLASOR / ad).unlink()              # silinemezse sorun sayılmaz: eski sürüm bu dosyayı kullanmaz
-            except OSError:
-                pass
     kalan = []
     for ad in (degisen if isinstance(degisen, list) else []) + ["surum.json"]:
         if not isinstance(ad, str) or not (DOSYA_ADI.fullmatch(ad) or ad == "surum.json"):
@@ -242,6 +244,14 @@ def _geri_yukle(g):
             kalan.append(ad)
             try:
                 (KLASOR / (ad + ".geri")).unlink()
+            except OSError:
+                pass
+    # eklenenler EN SON silinir: arada kesilirse henüz geri konmamış yeni dosyalar (ör. baslat.pyw) bunları içe aktarabilsin.
+    # Geri yüklenemeyen dosya kaldıysa silinmez (o dosya yeni modülü kullanıyor olabilir).
+    for ad in eklenen if isinstance(eklenen, list) and not kalan else []:
+        if isinstance(ad, str) and DOSYA_ADI.fullmatch(ad):
+            try:
+                (KLASOR / ad).unlink()              # silinemezse sorun sayılmaz: eski sürüm bu dosyayı kullanmaz
             except OSError:
                 pass
     return kalan
@@ -318,7 +328,8 @@ def _uygula(uzak, veriler, ek=None):
         shutil.copy2(MANIFEST, ONCEKI / "surum.json")
     _yaz(GUNLUK, {"durum": "uygulaniyor", "eski": yerel_surum(), "yeni": uzak["surum"], "degisen": degisen, "eklenen": eklenen, **ek})
     try:
-        for ad in veriler:
+        # önce yeni eklenen modüller, en son güncelleyici ve başlatıcı: arada kesilirse başlatıcı eksik modüle takılmasın
+        for ad in sorted(veriler, key=lambda a: (a in degisen, a in ("guncelle.py", "baslat.pyw"), a)):
             os.replace(YENI / ad, KLASOR / ad)
         _yaz(MANIFEST, uzak)
         _yaz(GUNLUK, {"durum": "denemede", "eski": _oku(ONCEKI / "surum.json").get("surum", ""), "yeni": uzak["surum"],

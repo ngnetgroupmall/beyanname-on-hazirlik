@@ -9,7 +9,10 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
-import sistem
+try:
+    import sistem
+except Exception:                               # yarım kalan güncelleme: sistem.py yok/bozuk; güncelleyicinin geri alması yine çalışsın
+    sistem = None
 
 KLASOR = Path(__file__).resolve().parent
 if str(KLASOR) not in sys.path:
@@ -28,7 +31,7 @@ def _kutu(metin, simge=0x10):
 
 
 def _hata(metin):
-    veri = sistem.veri_klasoru()
+    veri = sistem.veri_klasoru() if sistem else Path(os.environ.get("KDV_VERI_KLASORU") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KdvOnHazirlik")
     try:
         veri.mkdir(parents=True, exist_ok=True)
         (veri / "baslatma_hatasi.txt").write_text(f"{datetime.now():%d.%m.%Y %H:%M:%S}\n{metin}", encoding="utf-8")

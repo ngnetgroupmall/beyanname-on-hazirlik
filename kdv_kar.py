@@ -185,6 +185,9 @@ def sinif_191(ad):
 def _tevkifat_adi(ad):
     """360 alt hesabı KDV2 (tevkifat / sorumlu sıfatıyla) hesabı mı (tasarım kararı 20.11.2026). 'TEVKİFATSIZ' tevkifat sayılmaz."""
     a = re.sub(r"TEVK[İI]FATSIZ", "", str(ad or "").upper()).replace("İ", "I")
+    if (re.search(r"GEL[Iİ]R VERG|KURUMLAR VERG|STOPAJ|MUHTASAR|[ÜU]CRET|K[Iİ]RA|SERBEST MESLEK", a)
+            and not re.search(r"KDV|KATMA DE|SORUMLU", a)):
+        return False                                # gelir / kurumlar vergisi tevkifatı (stopaj) KDV2 değildir
     return "TEVK" in a or "SORUMLU" in a
 
 

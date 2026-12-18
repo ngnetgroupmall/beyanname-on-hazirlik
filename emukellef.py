@@ -794,22 +794,31 @@ def _giris_cikis_satir(h):
 def ise_giris_cikis_liste(ctx, midler, ay, yil, iptal=lambda: False):
     """Verilen mükelleflerin (E-Mükellef no) giriş/ayrılış tarihi ay/yil olan bildirgeleri -> (kayıtlar, hatalar).
     Tanınmayan satırlar 'hatalar'a yazılır (kayıt listesine girmez); istek hatası RuntimeError'dır (liste eksik kalmasın)."""
-    kayitlar, hatalar, midler = [], [], [int(m) for m in midler]
+    kayitlar, hatalar, gorulen, midler = [], [], set(), [int(m) for m in midler]
     for i in range(0, len(midler), GIRIS_CIKIS_PARCA):
+        parca = midler[i:i + GIRIS_CIKIS_PARCA]
         if iptal():
             raise RuntimeError("iptal edildi; liste eksik")
         form = [("draw", "1"), ("start", "0"), ("length", "-1"), ("islem_turu", "tumu"), ("ay", f"{ay:02d}"), ("yil", str(yil))]
-        form += [("user_id[]", str(m)) for m in midler[i:i + GIRIS_CIKIS_PARCA]]
+        form += [("user_id[]", str(m)) for m in parca]
         yol = GIRIS_CIKIS_SAYFA + "/datatable"
         for h in _tablo_json(_post(ctx, GIRIS_CIKIS_SAYFA, yol, form), yol):
             try:
-                kayitlar.append(_giris_cikis_satir(h))
+                k = _giris_cikis_satir(h)
             except ValueError as e:
                 hatalar.append(str(e))
-    istenen = set(midler)
-    yabanci = [k for k in kayitlar if k["mid"] not in istenen]
-    if yabanci:                                     # istenmeyen mükellefin satırı: liste güvenilmez, hiçbiri kullanılmaz
-        raise RuntimeError(f"E-Mükellef istenmeyen {len(yabanci)} mükellef satırı döndürdü; liste kullanılmadı.")
+                continue
+            if k["mid"] not in parca:               # bu istekte sorulmayan mükellefin satırı: liste güvenilmez, hiçbiri kullanılmaz
+                raise RuntimeError("E-Mükellef istenmeyen mükellef satırı döndürdü; liste kullanılmadı.")
+            if k["tarih"][3:] != f"{ay:02d}.{yil}":
+                hatalar.append(f"istenen ay dışında tarih ({k['tarih']})")
+                continue
+            anahtar = (k["mid"], k["id"], k["tur"])
+            if anahtar in gorulen:
+                hatalar.append(f"aynı bildirge iki kez geldi (no {k['id']})")
+                continue
+            gorulen.add(anahtar)
+            kayitlar.append(k)
     kayitlar.sort(key=lambda k: (k["mid"], k["tarih"][6:] + k["tarih"][3:5] + k["tarih"][:2], k["tur"], k["ad"]))
     return kayitlar, hatalar
 
@@ -1455,7 +1464,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
         return _sonuc(sorgu, kapsam, "hata", " ".join(notlar + [str(e)]))
 
 
-def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, isle=None, bilgi=None):
+def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, isle=None, bilgi=None, bugun=None):
     """E-faturalar (gelen/giden): (isteğe bağlı) GİB sorgusu + E-Mükellef'e aktarım -> liste -> her fatura için isle(fa, indir).
     bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı."""
     sorgu = f"{YON_ADI[yon]} E-Faturalar"
@@ -1464,9 +1473,15 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
     notlar, gib_sorun = [], False
     aktarilan = []                     # [(GİB kaydı, aktarım yanıtı okundu mu)]: son listede kimlikleriyle aranır
     try:
-        if guncelle and not iptal():
-            form = {"id": str(mid), "tarih_baslangic": date(yil, ay, 1).strftime("%d.%m.%Y"),
-                    "tarih_bitis": _ay_sonu(ay, yil).strftime("%d.%m.%Y")}
+        # GİB bitiş tarihinin bugünden ÖNCE olmasını ister; ay sonu gönderilince içinde bulunulan ayın sorgusu tümden reddediliyordu
+        bas, bit = date(yil, ay, 1), min(_ay_sonu(ay, yil), (bugun or date.today()) - timedelta(days=1))
+        if guncelle and bit < bas:                  # hiç sorgulanamadı: sonuç "tamam" sayılmasın
+            gib_sorun = True
+            notlar.append("GİB sorgusu yapılmadı (tarih aralığı henüz oluşmadı).")
+        elif guncelle and not iptal():
+            if bit < _ay_sonu(ay, yil):
+                notlar.append(f"GİB yalnız {bas:%d.%m.%Y}-{bit:%d.%m.%Y} için sorgulandı (bugün ve sonrası sorgulanamıyor); ay bitince tekrar çalıştırın.")
+            form = {"id": str(mid), "tarih_baslangic": bas.strftime("%d.%m.%Y"), "tarih_bitis": bit.strftime("%d.%m.%Y")}
             j = _json_tekrarli(ctx, sayfa, f"e-fatura/sorgula/sorgula/{yon}", form)
             data = j.get("data")
             if j.get("success") and isinstance(data, list):

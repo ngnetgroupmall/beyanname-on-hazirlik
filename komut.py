@@ -382,6 +382,8 @@ def _sonuc_yaz(k):
                 + (f", {f['indirilemedi']} İNDİRİLEMEDİ" if f.get("indirilemedi") else "") + ")")
         if s.get("klasorsuz"):
             yaz("  Klasörü tanımsız (yalnız toplu Excel): " + ", ".join(s["klasorsuz"]))
+        if s.get("atlanan"):
+            yaz("  Atlanan (sorgulanmadı): " + ", ".join(s["atlanan"]))
         if s.get("toplu_excel"):
             yaz(f"  Toplu Excel: {s['toplu_excel']}")
     t = k.get("toplu")
@@ -535,9 +537,21 @@ def k_luca(a):
         if not a.dosya:
             yaz("--dosya gerekli.")
             return 2
-        istek["dosya"] = str(Path(a.dosya).resolve())
+        yol = _betik_yolu(a.dosya)
+        if yol is None:
+            yaz(f"Betik dosyası bulunamadı: {a.dosya}")
+            return 2
+        istek["dosya"] = str(yol)
     return _istek_birak(istek, f"Luca {a.islem}{' (YAZMA)' if a.yazma else ''} — {etiket}" + (f" — {a.aciklama}" if a.aciklama else ""),
                         a.zaman_asimi, aralik=0.5, luca=True)
+
+
+def _betik_yolu(dosya):
+    """--dosya -> tam yol; yoksa None. Göreli yol çalışılan klasörde yoksa (ör. program\\ içinden çağrıldı) scripts/luca_betik altında aranır."""
+    yol = Path(dosya)
+    if not yol.is_file() and not yol.is_absolute() and yol.parent.as_posix() in (".", "luca_betik", "scripts/luca_betik"):
+        yol = Path(__file__).resolve().parent.parent / "scripts" / "luca_betik" / yol.name
+    return yol.resolve() if yol.is_file() else None
 
 
 def _istek_birak(istek, aciklama, bekle, aralik=2, luca=False):

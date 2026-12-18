@@ -2665,6 +2665,11 @@ class Uygulama:
         finally:
             self.kok.after(1000, self._saniye)
 
+    def _ana_luca_yazmasi(self):
+        """Ana Luca oturumunda (--oturum ana) Luca'ya yazma işi sürüyor mu (havuzdakiler: luca_havuz.yazma_suruyor)."""
+        k = self.komut or {}
+        return k.get("tur") == "luca" and k.get("durum") == "calisiyor" and bool(k.get("yazma"))
+
     def _bekci_bak(self):
         """Takılma bekçisi (11.12.2026; bir firmada Playwright çağrısı 21 dk günlüksüz takıldı, başka iş parçacığından kesilemiyor).
         Dakikada bir: sorgu koşusu sürüyor, Luca işi / Luca'ya yazma / GİB aktarma / giriş penceresi / soru penceresi YOKKEN günlüğe
@@ -2681,6 +2686,7 @@ class Uygulama:
         if dk <= 0 or not (self.kosu or self.calisiyor):
             return
         if (self.luca_komutlar or self.luca_ana_bekleyen or self.luca_havuz.mesgul_mu() or self.luca_havuz.yazma_suruyor()
+                or self._ana_luca_yazmasi()
                 or self.aktar_ayar or self.aktar_bekleyen or self.giris_p is not None or self.luca_p is not None or self.luca_elle
                 or self.kok.grab_current() is not None):
             return
@@ -3662,6 +3668,7 @@ class Uygulama:
             if self._toplu_mesgul():
                 return
         self._alt_goster("gunluk")
+        self.giris_cikis_atlanan = [f"{a} ({n})" for a, n in atlanan]
         self.isci.gonder("giris_cikis_toplu", firmalar=firmalar, ay=ay, yil=yil)
         self.beyan_kosu = True                      # ortak tek-görev kilidi (Durdur açık)
         self.beyan_sira = getattr(self.isci, "sira", None)
@@ -3843,6 +3850,8 @@ class Uygulama:
                 durum += f", {s['calistirilmadi']} çalıştırılmadı"
             if b.get("acil"):
                 durum += f", ACİL {len(b['acil'])}"
+        if p.get("not"):                            # istenip plandan çıkarılan sorgular (Luca firması/girişi yok): sonuçta da görünsün
+            durum += f" — EKSİK: {p['not']}"
         tp["sonuclar"].append((p["ad"], durum, b))
         tp["i"] += 1
         tp["gorev_bitti"] = True
@@ -3870,7 +3879,9 @@ class Uygulama:
         if tp["atlanan"]:
             satirlar.append("\nAtlanan: " + ", ".join(f"{a} ({n})" for a, n in tp["atlanan"]))
         # atlanan firma (klasör/eşleme yok vb.) da eksiktir: komut çıkış kodu başarılı dönmesin (liste ayrıca "Atlanan"da yazılır)
-        eksik = sum(1 for _, _, b in tp["sonuclar"] if sorunlu_mu(b)) + len(kalan) + len(tp["atlanan"])
+        # istenen Luca sorguları plandan çıkarılmış firma ("not") da eksiktir
+        eksik = (sum(1 for (_, _, b), p_ in zip(tp["sonuclar"], tp["plan"]) if sorunlu_mu(b) or p_.get("not"))
+                 + len(kalan) + len(tp["atlanan"]))
         donem = f" — {cikti.AYLAR[tp['ay'] - 1]} {tp['yil']}" if tp["ay"] else ""
         baslik_ = f"{tp['baslik']}{donem} ({len(tp['sonuclar'])} firma, {s // 60:02d}:{s % 60:02d})"
         self._yaz(f"===== {baslik_} =====")
@@ -4678,8 +4689,9 @@ class Uygulama:
         elif tur == "giris_cikis_bitti":
             self._beyan_bitti()
             if self.komut and self.komut.get("durum") == "calisiyor" and self.komut.get("tur") == "giris_cikis":
-                self._komut_kapat("bitti" if veri.get("durum") != "hata" else "hata", sonuc={a: veri.get(a) for a in (
-                    "durum", "mesaj", "bildirge", "firmalar", "klasorsuz", "toplu_excel")})
+                atl = list(getattr(self, "giris_cikis_atlanan", None) or [])     # VKN uyuşmazlığı: sorgulanmadı, eksik sayılır
+                self._komut_kapat("bitti" if veri.get("durum") != "hata" else "hata", sonuc={**{a: veri.get(a) for a in (
+                    "durum", "mesaj", "bildirge", "firmalar", "klasorsuz", "toplu_excel")}, "atlanan": atl}, bitis={"eksik": len(atl)})
             else:
                 self.kok.after(60, lambda v=veri: self._giris_cikis_sonucu(v))
         elif tur == "firma_bilgi_bitti":
@@ -4810,7 +4822,7 @@ class Uygulama:
     def _kapat(self):
         if self.calisiyor and self.kosu and not messagebox.askyesno("Çıkış", "İşlem sürüyor. Yine de kapatılsın mı?", parent=self.kok):
             return
-        if self.luca_havuz.yazma_suruyor() and not messagebox.askyesno(
+        if (self.luca_havuz.yazma_suruyor() or self._ana_luca_yazmasi()) and not messagebox.askyesno(
                 "Çıkış", "Claude'un Luca'ya yazma işi sürüyor; kapatılırsa kayıt yarım kalabilir. Yine de kapatılsın mı?", parent=self.kok):
             return
         self.isci.kapat()

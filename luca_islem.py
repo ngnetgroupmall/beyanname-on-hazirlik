@@ -332,8 +332,10 @@ def calistir(ctx, istek, gunluk, iptal):
                 b.ekran("sonra", istek.get("sayfa"))
         elif islem == "betik":
             kaynak = Path(str(istek.get("dosya") or "")).resolve()
-            if kaynak.parent != BETIK_KLASORU.resolve() or kaynak.suffix != ".py" or not kaynak.is_file():
-                raise IslemHatasi(f"betik yalnız {BETIK_KLASORU} klasöründen (.py) çalışır")
+            if kaynak.parent != BETIK_KLASORU.resolve() or kaynak.suffix != ".py":
+                raise IslemHatasi(f"betik yalnız {BETIK_KLASORU} klasöründen (.py) çalışır (verilen: {kaynak})")
+            if not kaynak.is_file():
+                raise IslemHatasi(f"betik dosyası yok: {kaynak}")
             kopya = klasor / kaynak.name
             shutil.copyfile(kaynak, kopya)
             ozet["betik_sha256"] = hashlib.sha256(kopya.read_bytes()).hexdigest()[:16]
