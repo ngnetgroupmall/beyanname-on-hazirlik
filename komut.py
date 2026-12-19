@@ -397,7 +397,7 @@ def _sonuc_yaz(k):
             yaz("  Atlanan: " + ", ".join(t["atlanan"]))
 
 
-KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis")   # onhazirlik.KDV_DISI ile aynı
+KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis", "gecici_kurumlar")   # onhazirlik.KDV_DISI ile aynı
 MUHSGK_SETI = ("muhsgk", "luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "luca_kebir", "luca_esmm_alis")   # onhazirlik HAZIR 'MUHSGK'
 PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / SGK işe giriş-çıkış / Ödeme-Alındı / GİB tahsilat / e-SMM satış hariç",
              "muhsgk-seti": "MUHSGK işi: " + ", ".join(MUHSGK_SETI)}

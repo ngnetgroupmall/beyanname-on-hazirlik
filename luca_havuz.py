@@ -28,6 +28,7 @@ import ayar
 import luca
 import luca_islem
 import luca_kasasi
+import onizleme
 import tarayici
 import totp_kasasi
 import sistem
@@ -60,10 +61,13 @@ class LucaIsci(tarayici.Isci):
 
     def __init__(self, no, olay_kuyrugu):
         self.no = no                                # Isci.__init__ iş parçacığını başlatmadan ÖNCE kurulmalı
+        self.onizleme_adi = f"Luca-{no}"            # canlı önizlemedeki kaynak adı
         super().__init__(olay_kuyrugu, profil=KOK / f"chrome-profil-luca-{no}", ad=f"luca-isci-{no}")
 
     # ana işçinin olayları (calisiyor, gorev_bitti, durum, luca_firmalar…) arayüze gitmez: arayüzün durumunu bozmasınlar
     def _olay(self, tur, veri=None):
+        if tur == "log":
+            self._onizleme_not(veri)
         if tur in ("log", "ayrinti"):
             self.olaylar.put((tur, f"[Luca-{self.no}] {veri}"))
         elif tur == "luca_havuz":
@@ -85,12 +89,19 @@ class LucaIsci(tarayici.Isci):
                             continue
                         if gorev == "kapat":
                             break
+                        if gorev == "onizle":       # canlı önizleme açıldı/kapandı: boşta duran işçi de eşitlensin
+                            self._onizleme_esitle()
+                            continue
                         if gorev == "is":
                             if sira <= self.iptal_sira:     # kuyruktayken iptal edildi (ör. kapanış): hiç başlamaz
                                 self._bildir("sonuc", kid=kw.get("kid"), baslamadi=True, hata="iptal edildi")
                                 continue
                             self.iptal_istendi.clear()
-                            self._g_is(**kw)
+                            onizleme.DEPO.mesgul_yaz(self.onizleme_adi, True)
+                            try:
+                                self._g_is(**kw)
+                            finally:
+                                onizleme.DEPO.mesgul_yaz(self.onizleme_adi, False)
                 finally:
                     self._tarayici_kapat()
         except Exception as e:
@@ -101,6 +112,7 @@ class LucaIsci(tarayici.Isci):
     def _canli_tut(self):
         if self.ctx is None:
             return
+        self._onizleme_esitle()
         try:
             oturum = self._luca_kontrol()           # salt okunur dönem sorgusu: oturumu da canlı tutar
             self._ekran_disi_denetle()
@@ -351,6 +363,12 @@ class LucaHavuzu:
             except Exception:
                 pass
             self._kapat_yuva(no)
+
+    def onizle(self):
+        """Canlı önizleme ayarı değişti: açık işçiler eşitlensin (meşgul işçi işi sırasında _iptal_mi'de yakalar)."""
+        for r in self.isciler.values():
+            if r["durum"] != "kapaniyor":
+                r["isci"].gonder("onizle")
 
     def is_parcaciklari(self):
         return [r["isci"].thread for r in self.isciler.values() if getattr(r["isci"], "thread", None)]

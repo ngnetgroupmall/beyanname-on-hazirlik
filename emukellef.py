@@ -972,11 +972,15 @@ def arac_alim_satim(ctx, mid, yil):
 # ================================================================ Beyanname / tahakkuk (önceki dönem)
 BEYAN_VERGI = ["10", "11"]          # 10 = KDV 1, 11 = KDV 2 (E-Mükellef vergi türü kodları)
 MUHSGK_VERGI = ["39"]
+GECICI_VERGI = ["13"]                # Kurum geçici vergi (onay ayı 05/08/11, son çeyrek varsa 02)
+KURUMLAR_VERGI = ["15"]              # Kurumlar vergisi (onay ayı 04, ertesi yıl)
 
 
 def _beyan_tur(metin):
-    t = metin.upper().replace(" ", "")
+    t = metin.upper().replace(" ", "").replace("İ", "I").replace("Ç", "C").replace("Ü", "U").replace("Ş", "S").replace("Ğ", "G").replace("Ö", "O")
     tur = "KDV1" if "KDV1" in t else ("KDV2" if "KDV2" in t else ("MUHSGK" if "MUHSGK" in t else None))
+    if tur is None:                                 # 18.12.2026: kurum geçici / kurumlar vergisi (gecici_kurumlar sorgusu)
+        tur = "KGECICI" if "GECICI" in t else ("KURUMLAR" if "KURUMLAR" in t else None)
     belge = "Beyanname" if "BYN" in t else ("Tahakkuk" if "THK" in t else None)
     return tur, belge
 
@@ -1097,6 +1101,19 @@ def muhsgk(ctx, mid, ay, yil, iptal=lambda: False):
     return beyanname_tahakkuk(ctx, mid, ay, yil, iptal=iptal, vergiler=MUHSGK_VERGI,
                               odeme_aylari=[(ay, yil), _sonraki_ay(ay, yil)],
                               sorgu="MUHSGK beyanname ve tahakkuk", tur_adi="MUHSGK")
+
+
+def gecici_kurumlar(ctx, mid, ay, yil, iptal=lambda: False, bugun=None):
+    """Seçilen YIL'ın kurum geçici vergi beyannameleri + tahakkukları ve kurumlar vergisi beyannameleri (18.12.2026).
+    Taranan ödeme ayları: seçilen yılın Şubat–Aralık'ı (geçici 05/08/11, önceki yıl kurumlar 04, düzeltmeler için diğer aylar)
+    ve ertesi yılın Ocak–Mayıs'ı (son çeyrek / yıllık kurumlar); bugünden ileri aylar taranmaz. ay parametresi kullanılmaz."""
+    bugun = bugun or date.today()
+    aylar = [(a, yil) for a in range(2, 13)] + [(a, yil + 1) for a in range(1, 6)]
+    aylar = [(a, y) for a, y in aylar if (y, a) <= (bugun.year, bugun.month)] or [(5, yil)]
+    s, belgeler = beyanname_tahakkuk(ctx, mid, ay, yil, iptal=iptal, vergiler=GECICI_VERGI + KURUMLAR_VERGI, odeme_aylari=aylar,
+                                     sorgu="Geçici / kurumlar vergisi beyanname ve tahakkuk", tur_adi="geçici/kurumlar vergisi")
+    s["kapsam"] = f"{yil} geçici vergi + kurumlar vergisi (ödeme ayı {AYLAR[aylar[0][0] - 1]} {aylar[0][1]} – {AYLAR[aylar[-1][0] - 1]} {aylar[-1][1]})"
+    return s, belgeler
 
 
 # ================================================================ E-arşiv ve e-fatura (gelen/giden)
@@ -1858,14 +1875,20 @@ def odeme_alindi(ctx, mid, ay, yil):
     try:
         for a, y in ((ay, yil), (s_ay, s_yil)):
             try:
-                j = _json_tekrarli(ctx, sayfa, sayfa + "/sorgula", {"id": str(mid), "ay": f"{a:02d}", "yil": str(y), "vergikodu": "hepsi"})
+                # 09.12.2026: E-Mükellef parametreyi "id" yerine "mukellef_id" istiyor, liste de data.list'te geliyor.
+                j = _json_tekrarli(ctx, sayfa, sayfa + "/sorgula",
+                                   {"mukellef_id": str(mid), "ay": f"{a:02d}", "yil": str(y), "vergikodu": "hepsi"})
                 data = j.get("data") if isinstance(j.get("data"), dict) else {}
                 if not j.get("success"):
                     m = _mesaj(j)
                     if not (data.get("notfound") or _kayit_yok_mesaji(m)):
                         hatalar.append(f"{AYLAR[a - 1]} {y}: {m or 'yanıt yok'}")
                     continue
-                for o in _liste_dogrula(data.get("odemeleralindilar") or []):
+                liste = data["list"] if "list" in data else data.get("odemeleralindilar")
+                if not isinstance(liste, list):
+                    hatalar.append(f"{AYLAR[a - 1]} {y}: yanıtta ödeme listesi yok (yapı değişmiş olabilir)")
+                    continue
+                for o in _liste_dogrula(liste):
                     satir = [o.get("vergiTurleri") or o.get("vergiKodu"), o.get("vergiDonemFormatted"), o.get("odemeTarihi"),
                              _sayi(o.get("odemeMiktar")), o.get("belgeNo"), o.get("odemeTuru"), o.get("vergiDairesiAdi")]
                     satirlar.append(satir)          # tekilleştirme yok: ödeme yalnız kendi ödeme ayında görünür

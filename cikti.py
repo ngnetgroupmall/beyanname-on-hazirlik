@@ -325,8 +325,12 @@ def beyanname_adlari(belgeler):
 def beyanname_kaydet(firma, klasor, belge, gunluk=print):
     """belge: {tur: KDV1/KDV2, belge: Beyanname/Tahakkuk, donem_ay, donem_yil, vkn, bayt, ek?} -> kendi döneminin 04_Beyannameler'i.
     Birden fazla belge kaydedilecekse önce beyanname_adlari(belgeler) çağrılır (düzeltmeler ayrı adla)."""
-    if belge["tur"] == "MUHSGK":      # kdv-genel kural 9: MUHSGK işleri <Firma>\Beyannameler\MUHSGK\<YYYY-AA>\
-        hedef = firma_klasoru(klasor) / "Beyannameler" / "MUHSGK" / f"{belge['donem_yil']}-{belge['donem_ay']:02d}"
+    if belge["tur"] in ("MUHSGK", "KGECICI", "KURUMLAR"):
+        # kdv-genel kural 9: MUHSGK işleri <Firma>\Beyannameler\MUHSGK\<YYYY-AA>\ ; geçici vergi ...\Geçici Vergi\<YYYY-Ç>, kurumlar ...\Kurumlar\<YYYY>
+        alt = {"MUHSGK": ("MUHSGK", f"{belge['donem_yil']}-{belge['donem_ay']:02d}"),
+               "KGECICI": ("Geçici Vergi", f"{belge['donem_yil']}-{(belge['donem_ay'] - 1) // 3 + 1}"),
+               "KURUMLAR": ("Kurumlar", f"{belge['donem_yil']}")}[belge["tur"]]
+        hedef = firma_klasoru(klasor) / "Beyannameler" / alt[0] / alt[1]
         if not hedef.is_dir():
             hedef.mkdir(parents=True)
             gunluk(f"Klasör açıldı: {hedef}")

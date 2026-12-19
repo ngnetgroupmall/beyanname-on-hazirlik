@@ -63,10 +63,11 @@ def test_salt_okuma(isci):
     ana._g_luca_islem({"id": "k2", "hesap": "ikinci", "robot": "sgk", "islem": "betik"})
     ana._g_luca_islem({"id": "k3", "hesap": "ikinci", "islem": "durum"})
     o = [x for x in bosalt(q) if x[0] == "luca_islem_sonuc"]
-    assert "okuma" in o[0][1]["ozet"]["hata"] and o[1][1]["ozet"]["durum"] == "hata"
+    assert "Luca penceresi" in o[0][1]["ozet"]["hata"]          # yazma işi de yan oturuma gider (18.12.2026; oturum yok)
+    assert "robot" in o[1][1]["ozet"]["hata"]                   # robot kapalı
     assert "Luca penceresi" in o[2][1]["ozet"]["hata"]          # okuma işi yan oturuma gitti (oturum yok)
     ana._g_luca_islem({"id": "k4", "hesap": "ikinci", "islem": "js"})
-    assert "js" in q.get()[1]["ozet"]["hata"]                   # ikinci hesapta js/betik kapalı
+    assert "Luca penceresi" in q.get()[1]["ozet"]["hata"]       # js de yan oturuma gider
 
 
 def test_kimlik_karismaz(isci, tmp_path, monkeypatch):
@@ -106,12 +107,14 @@ def test_istek_dogrulama():
     d = ui.Uygulama._luca_istek_dogrula(obj, {"islem": "js", "firma": 2, "ay": 11, "yil": 2026, "hesap": "ikinci"}, "k2")
     assert d[0]["hesap"] == "ana"                   # firma işinde hesap firmadan gelir, istekteki yok sayılır
     r = ui.Uygulama._luca_istek_dogrula(obj, {"islem": "js", "firma": 1, "ay": 11, "yil": 2026}, "k0")
-    assert isinstance(r, str) and "js" in r                     # ikinci hesapta js/betik kapalı
+    assert not isinstance(r, str) and r[0]["hesap"] == "ikinci"     # ikinci hesapta js/betik açık (18.12.2026)
+    r = ui.Uygulama._luca_istek_dogrula(obj, {"islem": "betik", "firma": 1, "ay": 11, "yil": 2026, "robot": "sgk"}, "k5")
+    assert isinstance(r, str)                                   # robot reddedilir
     ayar_eski = ui.ayar.ayarlari_oku
     ui.ayar.ayarlari_oku = lambda: {"luca_yazma": True}
     try:
         r = ui.Uygulama._luca_istek_dogrula(obj, {"islem": "js", "firma": 1, "ay": 11, "yil": 2026, "yazma": True}, "k3")
-        assert isinstance(r, str) and "okuma" in r
+        assert not isinstance(r, str) and r[0]["yazma"] is True and r[0]["hesap"] == "ikinci"
         r = ui.Uygulama._luca_istek_dogrula(obj, {"islem": "js", "firma": 2, "ay": 11, "yil": 2026, "yazma": True}, "k4")
         assert not isinstance(r, str) and r[0]["yazma"] is True
     finally:

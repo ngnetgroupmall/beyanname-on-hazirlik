@@ -44,6 +44,7 @@ from tarayici import EMK_SORGULARI, FATURA_SORGULARI, LUCA_SORGULARI, SORGULAR, 
 import sistem
 import mihsap_kasasi  # noqa: E402
 import mihsap_masaustu  # noqa: E402
+import onizleme  # noqa: E402
 
 PROGRAM_ADI = "Beyanname Ön Hazırlık"
 VERI = sistem.veri_klasoru()
@@ -68,7 +69,7 @@ R = {"lacivert": "#1f3a5f", "zemin": "#f1f3f6", "kart": "#ffffff", "cizgi": "#d9
 
 # (grup adı, sorgu anahtarları) — sıra ekrandaki sıradır; SOL_GRUPLAR sol sütuna girer
 GRUPLAR = [
-    ("Beyannameler", ["beyan", "muhsgk", "sgk6661", "sgk_giris_cikis"]),
+    ("Beyannameler", ["beyan", "muhsgk", "gecici_kurumlar", "sgk6661", "sgk_giris_cikis"]),
     ("Faturalar", ["efatura_gelen", "efatura_giden", "earsiv", "earsiv_giden", "adina", "iptal_itiraz"]),
     ("Ödemeler ve borç", ["kdv2", "s109", "alindi", "tahsilat", "borc"]),
     ("Satış kanalları", ["okc", "pos", "todeb"]),
@@ -85,7 +86,7 @@ _gruplu = {k for _, ks in GRUPLAR for k in ks}
 _diger = [k for k, _ in SORGULAR if k not in _gruplu]
 if _diger:                                   # yeni eklenen sorgu gruba konmadıysa kaybolmasın
     GRUPLAR.append(("Diğer", _diger))
-KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661": "SGK 6661 asgari ücret desteği",
+KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "gecici_kurumlar": "Geçici / kurumlar vergisi", "sgk6661": "SGK 6661 asgari ücret desteği",
            "sgk_giris_cikis": "SGK işe giriş / çıkış bildirgeleri", "efatura_gelen": "Gelen e-fatura", "efatura_giden": "Giden e-fatura",
            "earsiv": "Gelen e-arşiv", "earsiv_giden": "Giden e-arşiv", "adina": "Adına düzenlenenler", "iptal_itiraz": "E-arşiv iptal / itiraz",
            "kdv2": "KDV2 ödemesi (4017)", "s109": "109 sorumlu sıfatıyla KDV", "alindi": "Ödeme / alındı", "tahsilat": "GİB tahsilat bilgileri",
@@ -100,7 +101,7 @@ KISA_AD = {"beyan": "Önceki dönem KDV1 / KDV2", "muhsgk": "MUHSGK", "sgk6661":
            "mihsap_satis": "Z raporları / satış belgeleri", "mihsap_alis": "Alış fişleri (kâğıt)", "mihsap_ent": "Entegratör red / iptal"}
 # KDV işinde gerekmeyen sorgular (kullanıcı kararı 10.12.2026): varsayılanda işaretsiz; bordro/6661/alındı MUHSGK'da istenir
 # luca_esmm_satis: e-SMM satışı her firmada olmaz, varsayılanda işaretsiz; alış her firmada çalışır (kullanıcı kararı 12.12.2026)
-KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis")
+KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis", "gecici_kurumlar")
 HAZIR = [("KDV (varsayılan)", [k for k, _ in SORGULAR if k not in KDV_DISI]),
          ("MUHSGK", [k for k in ("muhsgk", "luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "luca_kebir", "luca_esmm_alis")
                      if k in dict(SORGULAR)]),
@@ -1643,6 +1644,8 @@ class Uygulama:
             pass
 
         self._ust_bant()
+        if self.ayarlar.get("onizleme_acik") and onizleme.destek():     # canlı izleme son kapanışta açıktıysa yeniden açılır
+            kok.after(800, lambda: self._onizleme_ac(kaydet=False))
         self.govde = govde = tk.Frame(kok, bg=R["zemin"])
         govde.pack(fill="both", expand=True, padx=12, pady=12)
         sol = tk.Frame(govde, bg=R["zemin"], width=372)
@@ -1845,6 +1848,13 @@ class Uygulama:
                                    activebackground="white", activeforeground=R["lacivert"], font=(YAZI, 9, "bold"), padx=10, pady=3,
                                    cursor="hand2")
         self.b_gorunum.pack(side="left", padx=(4, 0))
+        self.onizleme_p = None                      # canlı önizleme penceresi (onizleme_pencere.py)
+        if onizleme.destek():
+            self.b_onizleme = tk.Button(ust, text="◉  Canlı izleme", command=self._onizleme_degistir, relief="flat", bd=0, bg="#2d4d78",
+                                        fg="white", activebackground="#3a5f90", activeforeground="white", font=(YAZI, 9), padx=10, pady=3,
+                                        cursor="hand2")
+            self.b_onizleme.pack(side="left", padx=(8, 0))
+            self.kok.bind_all("<F9>", lambda e: self._onizleme_degistir(), add="+")
         self.b_ayar = tk.Button(ust, text="⚙  Ayarlar", command=self._ayar_menusu, relief="flat", bd=0, bg="#2d4d78", fg="white",
                                 activebackground="#3a5f90", activeforeground="white", font=(YAZI, 9), padx=10, pady=3, cursor="hand2")
         self.b_ayar.pack(side="left", padx=(8, 0))
@@ -3105,6 +3115,55 @@ class Uygulama:
     def _gorunum_degistir(self):
         self._gorunum_uygula("klasik" if self.gorunum == "pano" else "pano")
 
+    # ---- canlı önizleme (19.12.2026, kullanıcı isteği): işlem yapılan Luca/E-Mükellef/Mihsap sayfası sağ altta, her zaman üstte
+    def _onizleme_degistir(self):
+        if self.onizleme_p is not None:
+            self._onizleme_kapat()
+        else:
+            self._onizleme_ac()
+
+    def _onizleme_ac(self, kaydet=True):
+        if self.onizleme_p is not None or not onizleme.destek():
+            return
+        import onizleme_pencere
+        boyut = self.ayarlar.get("onizleme_boyut") or "kucuk"
+        onizleme.DEPO.ayarla(acik=True, boyut=boyut)
+        try:
+            self.onizleme_p = onizleme_pencere.OnizlemePenceresi(self.kok, kapat=self._onizleme_kapat, boyut=boyut,
+                                                                 boyut_degisti=self._onizleme_boyut)
+        except Exception as e:
+            onizleme.DEPO.ayarla(acik=False)
+            self._yaz(f"Canlı izleme penceresi açılamadı: {type(e).__name__}: {e}")
+            return
+        if kaydet:
+            self.ayarlar = ayar.ayar_yaz(onizleme_acik=True)
+        self._onizleme_isciler()
+        self.b_onizleme.configure(text="◉  Canlı izleme açık", bg="#2f7d4f", activebackground="#3a9460")
+
+    def _onizleme_kapat(self, kaydet=True):
+        p, self.onizleme_p = self.onizleme_p, None
+        onizleme.DEPO.ayarla(acik=False)            # işçiler screencast'i durdurur, eski kareler silinir
+        if p is not None:
+            p.kapat()
+        if kaydet:
+            self.ayarlar = ayar.ayar_yaz(onizleme_acik=None)
+        self._onizleme_isciler()
+        if hasattr(self, "b_onizleme"):
+            self.b_onizleme.configure(text="◉  Canlı izleme", bg="#2d4d78", activebackground="#3a5f90")
+
+    def _onizleme_boyut(self, boyut):
+        onizleme.DEPO.ayarla(boyut=boyut)
+        self.ayarlar = ayar.ayar_yaz(onizleme_boyut=None if boyut == "kucuk" else boyut)
+        self._onizleme_isciler()
+
+    def _onizleme_isciler(self):
+        """Boşta bekleyen işçiler de ayarı hemen uygulasın (meşgul olan, iş sırasında _iptal_mi'de yakalar)."""
+        try:
+            self.isci.gonder("onizle", sessiz=True)
+            self.luca_havuz.onizle()
+        except Exception:
+            pass
+
     def _gorunum_uygula(self, g, kaydet=True):
         self.gorunum = g
         self.govde.pack_forget()
@@ -4075,8 +4134,8 @@ class Uygulama:
                 return "dönem geçersiz"
             is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil, "hesap": luca_hesabi(firma)})
             etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
-        if is_["hesap"] == "ikinci" and (is_["yazma"] or is_.get("robot") or islem not in ("durum", "ekran")):
-            return "ikinci Luca hesabında şimdilik yalnız okuma işleri (durum, ekran) yapılır; yazma, robot, js ve betik kapalı"
+        if is_["hesap"] == "ikinci" and is_.get("robot"):        # yazma/js/betik açık (kullanıcı kararı 18.12.2026); robot kapalı
+            return "ikinci Luca hesabında robot (LucaProxy) kapalı"
         if is_["hesap"] == "ikinci":
             etiket += " (Luca 2. hesap)"
         return is_, etiket, donem
@@ -4825,6 +4884,10 @@ class Uygulama:
         if (self.luca_havuz.yazma_suruyor() or self._ana_luca_yazmasi()) and not messagebox.askyesno(
                 "Çıkış", "Claude'un Luca'ya yazma işi sürüyor; kapatılırsa kayıt yarım kalabilir. Yine de kapatılsın mı?", parent=self.kok):
             return
+        if self.onizleme_p is not None:             # ayar korunur: sonraki açılışta yeniden açılır
+            p, self.onizleme_p = self.onizleme_p, None
+            p.kapat()
+        onizleme.DEPO.ayarla(acik=False)
         self.isci.kapat()
         self.luca_havuz.kapat_hepsi()
         son = time.time() + 8

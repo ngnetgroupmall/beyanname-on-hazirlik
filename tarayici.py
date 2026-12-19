@@ -38,6 +38,7 @@ import luca_sorgu
 import mihsap
 import mihsap_kasasi
 import mihsap_masaustu
+import onizleme
 import ozet
 import takip
 import totp_kasasi
@@ -54,6 +55,7 @@ FATURA_SORGULARI = {"efatura_gelen": ("gelen", "efatura"), "efatura_giden": ("gi
 SORGULAR = [
     ("beyan", "Önceki dönem KDV1/KDV2 beyanname ve tahakkuk"),
     ("muhsgk", "MUHSGK beyanname ve tahakkuk"),
+    ("gecici_kurumlar", "Geçici / kurumlar vergisi beyanname ve tahakkuk"),
     ("sgk6661", emukellef.SGK6661),
     ("sgk_giris_cikis", emukellef.GIRIS_CIKIS),
     ("efatura_gelen", "Gelen E-Faturalar"),
@@ -179,7 +181,7 @@ def bos_engel():
 MIHSAP_OTO = {"dur": None}      # kayıtlı Mihsap bilgisi kabul edilmediyse neden: bilgiler yeniden kaydedilene kadar denenmez
 
 
-BIRIM = {"beyan": "belge", "muhsgk": "belge", "sgk6661": "aylık kayıt", "sgk_giris_cikis": "bildirge", "efatura_gelen": "fatura", "efatura_giden": "fatura", "earsiv": "fatura",
+BIRIM = {"beyan": "belge", "muhsgk": "belge", "gecici_kurumlar": "belge", "sgk6661": "aylık kayıt", "sgk_giris_cikis": "bildirge", "efatura_gelen": "fatura", "efatura_giden": "fatura", "earsiv": "fatura",
          "earsiv_giden": "fatura", "adina": "kayıt", "iptal_itiraz": "talep", "kdv2": "ödeme", "s109": "ödeme", "alindi": "ödeme",
          "tahsilat": "satır", "borc": "borç satırı", "okc": "bildirim", "pos": "satır", "todeb": "satır", "ithalat": "kayıt",
          "arac": "araç", "arac_gecmis": "araç", "arac_alim": "kayıt", "bildirim": "bildirim",
@@ -404,6 +406,8 @@ class Isci:
         self.luca_hesap = "ana"                     # bu işçinin Luca hesabı (luca_kasasi.HESAPLAR)
         self.salt_okuma = False                     # True: Luca'ya hiçbir şey yazılmaz (GİB'den Getir, ünvan, UTTS kaydı, komut yazması)
         self.yan = None                             # ikinci Luca hesabının oturumu (LucaYanOturum; ilk ihtiyaçta açılır)
+        self.onizleme_adi = getattr(self, "onizleme_adi", "Ana")    # canlı önizlemedeki kaynak adı (alt sınıf önceden verebilir)
+        self._izleyici = None                       # onizleme.SayfaIzleyici (yalnız bu işçinin iş parçacığında kullanılır)
         if baslat:
             self.thread = threading.Thread(target=self._calis, name=ad, daemon=True)
             self.thread.start()
@@ -423,13 +427,67 @@ class Isci:
 
     # ------------------------------------------------------------ işçi içi
     def _olay(self, tur, veri=None):
+        if tur == "log":
+            self._onizleme_not(veri)
         self.olaylar.put((tur, veri))
 
     def _log(self, metin):
         self._olay("log", metin)
 
     def _iptal_mi(self):
+        self._onizleme_esitle()                     # iş sürerken açılıp kapatılan canlı önizleme burada yakalanır (tek sayı karşılaştırması)
         return self.iptal_istendi.is_set()
+
+    # ---- canlı önizleme (onizleme.py; 19.12.2026)
+    def _onizleme_not(self, metin):
+        if onizleme.DEPO.acik:
+            onizleme.DEPO.not_yaz(self.onizleme_adi, metin)
+
+    def _onizleme_gizli(self, url):
+        """Giriş ekranları önizlemede gösterilmez (kullanıcı adı/şifre/kod alanları)."""
+        u = urlparse(url or "")
+        h, yol = (u.hostname or "").lower(), (u.path or "").lower()
+        if h == luca.GIRIS_HOST or "login" in yol or "giris" in yol:
+            return True
+        emk = (urlparse(emukellef.ADRES).hostname or "").lower()
+        return bool(emk) and h == emk and self.oturum is not True
+
+    def _onizleme_kur(self, ctx):
+        self._izleyici = None
+        if not onizleme.destek():
+            return
+        try:
+            iz = onizleme.SayfaIzleyici(self.onizleme_adi, ctx, gizli_mi=self._onizleme_gizli)
+            ctx.on("page", iz.bagla)
+            for pg in list(ctx.pages):
+                iz.bagla(pg)
+            self._izleyici = iz
+            iz.esitle(zorla=True)
+        except Exception as e:
+            self._olay("ayrinti", f"Canlı önizleme kurulamadı: {type(e).__name__}")
+
+    def _onizleme_esitle(self):
+        """Bu işçinin (ve aynı iş parçacığındaki ikinci Luca oturumunun) izleyicisini depo ayarıyla eşitler. Hata yutulur."""
+        yan = self.yan if self.yan is not None and self.yan is not self else None
+        for iz in (self._izleyici, getattr(yan, "_izleyici", None)):
+            if iz is not None and iz._surum != onizleme.DEPO.surum:
+                try:
+                    iz.esitle()
+                except Exception:
+                    pass
+
+    def _onizleme_birak(self):
+        iz, self._izleyici = self._izleyici, None
+        if iz is not None:
+            try:
+                iz.birak()
+            except Exception:
+                pass
+        onizleme.DEPO.sil(self.onizleme_adi)
+
+    def _g_onizle(self, sessiz=True):
+        """Arayüz önizlemeyi açtı/kapattı/boyutladı: boşta duran işçi de hemen eşitlesin ve o anki görüntüyü versin."""
+        self._onizleme_esitle()
 
     def _calis(self):
         try:
@@ -445,6 +503,7 @@ class Isci:
                         if not iptalli:
                             self.iptal_istendi.clear()
                         self._olay("calisiyor", True)
+                        onizleme.DEPO.mesgul_yaz(self.onizleme_adi, True)
                     try:
                         if iptalli and gorev in ("baslat", "tekrar", "verilen_beyanname", "giris_cikis_toplu", "kdv_kar_raporu", "rapor_kaydet", "emk_aktar",
                                                  "firma_bilgi"):
@@ -461,6 +520,7 @@ class Isci:
                             self._olay("ayrinti", traceback.format_exc())
                     finally:
                         if not sessiz:
+                            onizleme.DEPO.mesgul_yaz(self.onizleme_adi, False)
                             self._olay("gorev_bitti", {"sira": sira, "gorev": gorev})   # hangi görevin bittiği (komut kanalı için)
                             self._olay("calisiyor", False)
                 if self.yan is not None:
@@ -472,6 +532,7 @@ class Isci:
 
     def _tarayici_kapat(self):
         ctx, self.ctx = self.ctx, None
+        self._onizleme_birak()                      # bağlam kapanmadan önce (screencast durur, eski kare silinir)
         if ctx is not None:
             try:
                 ctx.close()
@@ -509,8 +570,11 @@ class Isci:
         def kapandi(*_):                            # yalnız GÜNCEL bağlam kapanırsa boşalt (yeniden açılışta eskisi karışmasın)
             if self.ctx is ctx:
                 self.ctx = None
+                self._izleyici = None               # beklenmeyen kapanış: Playwright çağrısı yapılmadan eski kare silinir
+                onizleme.DEPO.sil(self.onizleme_adi)
         ctx.on("close", kapandi)
         self.ctx, self.gorunur, self.ekran_disi = ctx, gorunur, bool(ekran_disi and not gorunur)
+        self._onizleme_kur(ctx)                     # canlı önizleme: sayfalar izlenir (önizleme kapalıyken CDP çağrısı yok)
         izin = luca.yerel_ag_izni(ctx)              # LucaProxy (localhost:15822) robot işleri için; yalnız Luca kökenine
         if izin.startswith("HATA"):
             self._olay("ayrinti", f"Luca yerel ağ izni verilemedi (SGK robot işleri çalışmayabilir): {izin}")
@@ -1819,8 +1883,8 @@ class Isci:
                 s["mesaj"] += (f" UYARI: {len(pdfsiz)} tebligatın PDF'i imzalı paketten çıkarılamadı (imzalı .imz dosyası kaydedildi, "
                                "e-imza görüntüleyiciyle açın): " + "; ".join(pdfsiz[:5]))
             return s
-        if anahtar in ("beyan", "muhsgk"):
-            fn = emukellef.beyanname_tahakkuk if anahtar == "beyan" else emukellef.muhsgk
+        if anahtar in ("beyan", "muhsgk", "gecici_kurumlar"):
+            fn = {"beyan": emukellef.beyanname_tahakkuk, "muhsgk": emukellef.muhsgk, "gecici_kurumlar": emukellef.gecici_kurumlar}[anahtar]
             s, belgeler = fn(ctx, mid, ay, yil, iptal=iptal)
             yabanci = self._yabanci_vkn(f, belgeler)
             if yabanci:                             # başka mükellefin belgesi firma klasörüne yazılmaz
@@ -1838,7 +1902,7 @@ class Isci:
                     kaydedilen += 1
                     self._log(f"    {yol.name}: {'zaten vardı (aynı)' if durum == 'ayni' else 'kaydedildi'}")
             finally:
-                if kaydedilen:
+                if kaydedilen and anahtar != "gecici_kurumlar":
                     takip.tetikle(self._log)          # Beyanname Takip panelinde hemen "verildi" görünsün
             return s
         if anahtar in FATURA_SORGULARI:
@@ -1921,9 +1985,9 @@ class Isci:
     def _g_luca_islem(self, istek):
         """komut.py luca: Claude'un Luca'daki işi (bkz. luca_islem.py). Sonuç 'luca_islem_sonuc' olayıyla döner."""
         if istek.get("hesap") == "ikinci" and self.luca_hesap != "ikinci":
-            if istek.get("yazma") or istek.get("robot") or istek.get("islem") not in ("durum", "ekran"):     # arayüz denetiminin yedeği
+            if istek.get("robot"):                  # arayüz denetiminin yedeği; yazma/js/betik açık (kullanıcı kararı 18.12.2026)
                 self._olay("luca_islem_sonuc", {"id": istek.get("id"), "ozet": {"durum": "hata",
-                           "hata": "ikinci Luca hesabında yalnız okuma işleri (durum, ekran) yapılır; yazma, robot, js ve betik kapalı"}})
+                           "hata": "ikinci Luca hesabında robot (LucaProxy) kapalı"}})
                 return
             return self._yan_al()._g_luca_islem(istek)
         basladi = False
@@ -2584,6 +2648,7 @@ class LucaYanOturum(Isci):
     (GİB'den Getir, ünvan yazma, UTTS kaydı, komut yazması kapalı). Olaylar ana işçinin kuyruğuna hesap bilgisiyle gider."""
 
     def __init__(self, ana):
+        self.onizleme_adi = "Luca 2. hesap"
         super().__init__(ana.olaylar, profil=PROFIL.parent / "chrome-profil-luca-ikinci", baslat=False)
         self.ana = ana
         self.p = ana.p
@@ -2593,6 +2658,8 @@ class LucaYanOturum(Isci):
         self.ekran_disi_tercih = True               # Luca gizli (headless) tarayıcıda açılmıyor: hep ekran dışı gerçek pencere
 
     def _olay(self, tur, veri=None):
+        if tur == "log":
+            self._onizleme_not(veri)
         if tur == "durum":                          # durumu ana işçi bildirir (luca2 alanıyla)
             self.ana._durum_bildir()
             return

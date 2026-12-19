@@ -98,6 +98,7 @@ def test_git_yoksa_acik_hata(tmp_path, monkeypatch):
 
 
 @git_gerekli
+@pytest.mark.skipif(sys.platform != "win32", reason="paketle.py Windows paketi üretir (python.exe ister)")
 def test_paketle_ayni_listeyi_kullanir_ve_durur(depo, tmp_path, monkeypatch):
     import paketle
     assert paketle.surum_yaz is surum_yaz
