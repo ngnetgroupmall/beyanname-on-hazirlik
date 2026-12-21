@@ -276,10 +276,13 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, 
 
     if anahtar == "luca_kebir":
         bayt, donem = luca.kebir_indir(ctx, pg, sirket_id, donem_id, gunluk, iptal)
-        uyari = luca.kebir_xlsx_kontrol(bayt)
+        try:                                        # tek okuma (büyük kebirde okuma başına 5–30 sn): yapı kontrolü aynı satırlarla
+            satirlar = luca.xlsx_satirlari(bayt)
+        except Exception:
+            satirlar = None                         # açılamayan dosya: kontrol kendi hata metnini üretir
+        uyari = luca.kebir_xlsx_kontrol(bayt, satirlar)
         if uyari:
             raise luca.LucaHatasi("Kebir dosyası beklenen yapıda değil: " + "; ".join(uyari))
-        satirlar = luca.xlsx_satirlari(bayt)
         kolonlar, tablo, kdv, toplam, donem_say = kebir_ozeti(satirlar, ay, yil)
         if onbellek is not None:
             onbellek["kebir"] = (str(sirket_id), str(donem_id), satirlar)

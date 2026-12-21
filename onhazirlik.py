@@ -36,6 +36,7 @@ import emukellef  # noqa: E402
 import giris_kasasi  # noqa: E402
 import guncelle  # noqa: E402
 import luca_havuz  # noqa: E402
+import luca_islem  # noqa: E402
 import luca_kasasi  # noqa: E402
 import pano  # noqa: E402
 import tarayici  # noqa: E402
@@ -2764,7 +2765,7 @@ class Uygulama:
                                    "pencere": pencere, "komut": self.komut, "gecmis": {**self.komut_gecmis, **self.luca_gecmis},
                                    "luca_havuz": self.luca_havuz.ozet(), "luca_komutlar": self.luca_komutlar})
         except OSError:
-            pass                                    # okuyan o an dosyayı tutuyor olabilir; bir sonraki turda yazılır
+            self.durum_dosya_zamani = 0             # okuyan o an dosyayı tutuyor olabilir: 3 sn beklemeden bir sonraki turda yazılır
 
     def _komut_bak(self):
         if (self.calisiyor or self.kosu or self.beyan_kosu or self.toplu or self.giris_p is not None or self.luca_p is not None
@@ -4104,16 +4105,21 @@ class Uygulama:
     def _luca_istek_dogrula(self, istek, kid):
         """-> (luca_islem isteği, firma etiketi, dönem metni) ya da red nedeni (str)."""
         islem = istek.get("islem")
-        if islem not in ("durum", "ekran", "js", "betik"):
+        if islem not in luca_islem.ISLEMLER:
             return "bilinmeyen Luca işlemi"
+        if islem == "gcb" and (istek.get("yazma") is True or istek.get("robot")):
+            return "gcb (GİB ihracat beyannamesi sorgusu) yalnız okuma kipinde, robotsuz çalışır"
         if istek.get("yazma") is True and not ayar.ayarlari_oku().get("luca_yazma"):
             return "Luca yazma izni kapalı (programda Ayarlar > 'Luca yazma izni (Claude)')"
-        if istek.get("robot") not in (None, "sgk"):
-            return "robot yalnız 'sgk' olabilir (Luca'nın GİB robotu kullanılmaz; kullanıcı kararı 11.12.2026)"
+        if istek.get("robot") not in (None, "sgk", "gib530"):
+            return ("robot yalnız 'sgk' ya da 'gib530' (e-Arşiv faturası görüntüle/indir) olabilir "
+                    "(Luca'nın diğer GİB robot işleri kullanılmaz; kullanıcı kararları 11.12.2026, 21.12.2026)")
         if istek.get("robot") and not sistem.WINDOWS:
-            return sistem.yalniz_windows("LucaProxy robotu (SGK)")
-        if istek.get("robot") and istek.get("yazma") is not True:
-            return "robot (LucaProxy) yalnız yazma kipinde"
+            return sistem.yalniz_windows("LucaProxy robotu")
+        if istek.get("robot") == "sgk" and istek.get("yazma") is not True:
+            return "robot (LucaProxy) SGK işi yalnız yazma kipinde"
+        if istek.get("robot") == "gib530" and (istek.get("yazma") is True or islem not in ("js", "ekran")):
+            return "gib530 robotu yalnız okuma kipinde js/ekran işinde (e-Arşiv faturası görüntüle/indir)"
         is_ = {k: istek.get(k) for k in ("id", "islem", "cerceve", "ac", "kod", "dosya", "param", "sayfa", "ekran", "bekle", "ad",
                                          "diyalog", "aciklama", "robot")}
         is_["id"], is_["yazma"] = kid, istek.get("yazma") is True
@@ -4133,6 +4139,9 @@ class Uygulama:
             if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
                 return "dönem geçersiz"
             is_.update({"sirket_id": str(firma["luca"]), "ay": ay, "yil": yil, "hesap": luca_hesabi(firma)})
+            if islem == "gcb":                      # GİB girişi: doğru firmanın bilgisiyle (VKN karşılaştırması) ve pencere başlığı
+                is_.update({"firma_ad": firma.get("ad") or "", "vkn": vkn_sade(firma.get("vkn")),
+                            "yalniz_bilgi": istek.get("yalniz_bilgi") is True})
             etiket, donem = firma.get("ad") or str(f), f"{cikti.AYLAR[ay - 1]} {yil}"
         if is_["hesap"] == "ikinci" and is_.get("robot"):        # yazma/js/betik açık (kullanıcı kararı 18.12.2026); robot kapalı
             return "ikinci Luca hesabında robot (LucaProxy) kapalı"

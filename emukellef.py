@@ -199,7 +199,8 @@ def _istek(fn, *a, **kw):
         if _bot_engeli_mi(r):
             raise ErisimEngeli(ENGEL_MESAJI)
         if r.status == 429 or r.status >= 500:
-            time.sleep(10 * (deneme + 1))
+            if deneme < 2:                          # son denemeden sonra beklemenin anlamı yok (yanıt zaten dönülecek)
+                time.sleep(10 * (deneme + 1))
             continue
         return r
     return r
@@ -259,7 +260,7 @@ def _mesaj(j):
     return _html_metin(m)
 
 
-GIB_YETKI_YOK = re.compile(r"sözleşme\s+bulunmamaktad|sorgulama\s+yapma\s+yetkiniz\s+yok", re.I)
+GIB_YETKI_YOK = re.compile(r"sözleşme\w*\s+bulunmamaktad|sorgulama\s+yapma\s+yetkiniz\s+yok", re.I)
 
 
 def gib_yetki_yok(m):
@@ -268,7 +269,11 @@ def gib_yetki_yok(m):
     return bool(GIB_YETKI_YOK.search(str(m or "")))
 
 
-KALICI_HATA = re.compile(r"geçersiz veya eksik parametre|yetkiniz\s+yok|sözleşme\s+bulunmamaktad|tanımlı değil", re.I)
+# 21.12.2026 (günlük incelemesi): GİB'in dönem sınırı, günlük rapor kotası ve telefon onayı yanıtları da beklemekle düzelmiyor
+# (gelen e-arşivde 16 otomatik tekrarın hiçbiri düzelmedi; kota yanıtında tekrar kotayı da tüketir).
+KALICI_HATA = re.compile(r"geçersiz veya eksik parametre|yetkiniz\s+yok|sözleşme\w*\s+bulunmamaktad|tanımlı değil"
+                         r"|must be greater than the value of|maximum reporting limit|maksimum raporlama"
+                         r"|telefon numarasını onaylaması", re.I)
 
 
 def kalici_hata(m):
@@ -292,7 +297,12 @@ def _json_tekrarli(ctx, sayfa, yol, form):
 
 
 def _kayit_yok_mesaji(m):
-    return bool(re.search(r"bulunama|bulunmamakta|bulunmuyor|kayıt yok|kayit yok", str(m or ""), re.I))
+    """Yanıt 'kayıt yok' anlamında mı. Yetki/sözleşme ve diğer kalıcı hata yanıtları ("…sözleşme bulunmamaktadır") aynı
+    sözcükleri taşır ama kayıt yok DEĞİLDİR: sorgu yapılamamıştır (21.12.2026)."""
+    m = str(m or "")
+    if gib_yetki_yok(m) or KALICI_HATA.search(m):
+        return False
+    return bool(re.search(r"bulunama|bulunmamakta|bulunmuyor|kayıt yok|kayit yok", m, re.I))
 
 
 def _tek_liste(d):
@@ -511,10 +521,34 @@ def _pos_benzeri(ctx, sorgu, sayfa, yol, liste_anahtari, alanlar, mid, ay, yil, 
                 return _sonuc(sorgu, kapsam, "kayit_yok", m)
             return _sonuc(sorgu, kapsam, "hata", "İki denemede de başarısız: " + (m or "GİB yanıt vermedi"))
         data = j.get("data")
-        if not isinstance(data, dict) or liste_anahtari not in data:
-            return _sonuc(sorgu, kapsam, "hata", "Yanıtta liste yok (yapı değişmiş olabilir).")
         kolonlar = [ad for _, ad in alanlar] + ["Tutar"]
-        satirlar = [[p.get(k) for k, _ in alanlar] + [_sayi(p.get("toplam"))] for p in data[liste_anahtari] or []]
+        if isinstance(data, dict) and liste_anahtari in data:        # eski yapı: arr_pos/arr_todeb, tutar 'toplam' (noktalı ondalık)
+            satirlar = [[p.get(k) for k, _ in alanlar] + [_sayi(p.get("toplam"))] for p in data[liste_anahtari] or []]
+        elif isinstance(data, dict) and isinstance(data.get("satirlar"), list):
+            # yeni yapı (E-Mükellef, görüldü 21.12.2026): data.satirlar [{banka_vkn, banka_adi, uye_isyeri_no, tutar "4.139.647,45"}],
+            # data.toplam (TR biçimli). Bulunamayan alan hata sayılır (sessiz boş kolon yok).
+            yeni_ad = {"banka_adi": "banka_adi", "banka_vkn": "banka_vkn", "uye_isy": "uye_isyeri_no"}
+            satirlar = []
+            for p in data["satirlar"]:
+                if not isinstance(p, dict):
+                    return _sonuc(sorgu, kapsam, "hata", "Yanıtta satır yapısı bilinmiyor (yapı değişmiş olabilir).")
+                satir = []
+                for k, _ in alanlar:
+                    k2 = yeni_ad.get(k.split("_", 1)[1], k)
+                    if k2 not in p and k not in p:
+                        return _sonuc(sorgu, kapsam, "hata", f"Yanıtta '{k2}' alanı yok (yapı değişmiş olabilir): {sorted(p)}")
+                    satir.append(p.get(k2, p.get(k)))
+                if str(p.get("tutar") or "").strip() == "":
+                    return _sonuc(sorgu, kapsam, "hata", f"Yanıtta 'tutar' alanı yok/boş (yapı değişmiş olabilir): {sorted(p)}")
+                satirlar.append(satir + [_tr_sayi(p.get("tutar"))])
+            if data.get("toplam") not in (None, ""):        # GİB toplamı satır toplamıyla kuruşu kuruşuna (boş listede 0) tutmalı
+                gib_toplam = _tr_sayi(data.get("toplam"))
+                toplam = _topla(s[-1] for s in satirlar) if satirlar else 0.0
+                if gib_toplam is None or toplam is None or \
+                        Decimal(str(gib_toplam)).quantize(Decimal("0.01")) != Decimal(str(toplam)).quantize(Decimal("0.01")):
+                    return _sonuc(sorgu, kapsam, "hata", f"Satır toplamı {toplam} ≠ GİB toplamı {data.get('toplam')} (yapı değişmiş olabilir).")
+        else:
+            return _sonuc(sorgu, kapsam, "hata", "Yanıtta liste yok (yapı değişmiş olabilir).")
         if not satirlar:
             return _sonuc(sorgu, kapsam, "kayit_yok", "Bu ay kayıt yok.", kolonlar)
         mesaj = f"{len(satirlar)} satır." + (" UYARI: okunamayan tutar var." if _okunamayan(satirlar, [len(alanlar)]) else "")
@@ -858,7 +892,8 @@ def ithalat(ctx, mid, ay, yil):
     sayfa = "emukellef/ithalde_odenen_kdv_bilgileri_sorgulama"
     yol = sayfa + "/sorgula"
     try:
-        j = _json_tekrarli(ctx, sayfa, yol, {"id": str(mid), "baslangic_ay": f"{ay:02d}", "baslangic_yil": str(yil),
+        # ithalat formunda firma alanı 'id' iken 'mukellef_id' oldu (21.12.2026: 'id' ile "Geçersiz veya eksik parametre")
+        j = _json_tekrarli(ctx, sayfa, yol, {"mukellef_id": str(mid), "baslangic_ay": f"{ay:02d}", "baslangic_yil": str(yil),
                                               "bitis_ay": f"{ay:02d}", "bitis_yil": str(yil)})
         m = _mesaj(j)
         if not j.get("success"):
@@ -1380,6 +1415,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
     kapsam = f"Düzenleme ayı {AYLAR[ay - 1]} {yil}"
     sayfa = f"e-arsiv/sorgula/{yon}"
     notlar, gib_sorun = [], False      # GİB sorgusu tam yapılamadıysa sonuç "hata" sayılır (otomatik tekrar denensin)
+    belge_hatalari, diger_sorun = [], False   # GİB'de listelenip ayrıntısı alınamayan (vkn, no, mesaj) / bunun dışındaki GİB sorunları
     aktarilan = []                     # bu çalıştırmada E-Mükellef'e alındığı bildirilen (satıcı VKN, belge no): son listede aranır
     try:
         if guncelle:
@@ -1394,7 +1430,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                 ilk = {"mukellef_id": str(mid), "tarih": bas.strftime("%d.%m.%Y"), "sorguturu": yon, "faturaturu": "1"}
                 ca = _json(_post(ctx, sayfa, "e-arsiv/sorgula/checkauth", ilk), "checkauth")
                 if not ca.get("success"):
-                    gib_sorun = True
+                    gib_sorun = diger_sorun = True
                     if bilgi is not None and gib_yetki_yok(_mesaj(ca)):
                         bilgi["gib_yetki_yok"] = _mesaj(ca)[:200]
                     notlar.append("GİB toplu sorgu yapılamadı: " + (_mesaj(ca) or "yetki hatası") + " (E-Mükellef'teki mevcut liste kullanıldı).")
@@ -1405,35 +1441,67 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                     bulunan, yeni, hatalar, erken = 0, 0, [], None
                     gunler = list(_gunler(bas, bit))
                     gunluk(f"  {sorgu}: GİB'den {bas:%d.%m.%Y} - {bit:%d.%m.%Y} ({len(gunler)} gün) sorgulanıyor…")
-                    for i, g in enumerate(gunler, 1):
+                    # Tek günün ağ hatası (zaman aşımı, bağlantı kopması) bütün sorguyu düşürmesin (21.12.2026: günlükte 19 kez):
+                    # düşen gün sona eklenip bir kez daha denenir; art arda 3 gün düşerse sorgu kesilir (40 gün x 120 sn beklenmesin).
+                    kuyruk, tekrar_gun, art_arda, i = list(gunler), set(), 0, 0
+                    while kuyruk:
+                        g = kuyruk.pop(0)
+                        i += 1
                         if iptal():
-                            gib_sorun = True
+                            gib_sorun = diger_sorun = True
                             notlar.append("GİB sorgusu iptal edildi; liste eksik olabilir.")
                             break
-                        d = _json(_post(ctx, sayfa, "e-arsiv/sorgula/documents", {**ilk, "tarih": g.strftime("%d.%m.%Y")}), "documents")
+                        try:
+                            d = _json(_post(ctx, sayfa, "e-arsiv/sorgula/documents", {**ilk, "tarih": g.strftime("%d.%m.%Y")}), "documents")
+                            art_arda = 0
+                        except OturumYok:
+                            raise
+                        except Exception as e:
+                            art_arda += 1
+                            if art_arda >= 3:
+                                hatalar.append(f"{g:%d.%m}: {type(e).__name__}; art arda 3 gün sorgulanamadı, kalan {len(kuyruk)} gün sorulmadı")
+                                diger_sorun = True
+                                break
+                            if g not in tekrar_gun:
+                                tekrar_gun.add(g)
+                                kuyruk.append(g)            # sonda bir kez daha
+                            else:
+                                hatalar.append(f"{g:%d.%m}: {type(e).__name__} (2 denemede)")
+                                diger_sorun = True
+                            continue
                         if not d.get("success"):
                             m = _mesaj(d)
-                            if re.search(r"'Date' must be less than", m, re.I) and (ref_gun - g).days <= 5:
+                            if re.search(r"'Date' must be less than", m, re.I) and (ref_gun - g).days <= 5 and g not in tekrar_gun:
                                 erken = g                   # GİB son günleri henüz sorgulatmıyor (güncellik sınırı): hata değil
                                 break                       # (eski bir gün reddedilirse bu kural işlemez, HATA sayılır)
                             if not _kayit_yok_mesaji(m):
                                 hatalar.append(f"{g:%d.%m}: {m[:60]}")
+                                diger_sorun = True
                             continue
                         for b in (d.get("data") or {}).get("result") or []:
                             if iptal():
+                                gib_sorun = diger_sorun = True      # gün yarıda kaldı: liste eksik (son günde de 'tamam' sayılmasın)
                                 break
                             bulunan += 1
                             no, vkn = str(b.get("documentNumber") or ""), str(b.get("sellerTaxNumber") or "")
                             if not no or not vkn or (vkn, no) in mevcut:
                                 continue
-                            k = _json(_post(ctx, sayfa, f"e-arsiv/sorgula/document_id/{vkn}/{no}",
-                                            {"mukellef_id": str(mid), "sorguturu": yon}), "document_id")
+                            try:
+                                k = _json(_post(ctx, sayfa, f"e-arsiv/sorgula/document_id/{vkn}/{no}",
+                                                {"mukellef_id": str(mid), "sorguturu": yon}), "document_id")
+                            except OturumYok:
+                                raise
+                            except Exception as e:          # tek belgenin ağ hatası: kalan belgeler ve günler sürer
+                                hatalar.append(f"{no}: {type(e).__name__}")
+                                diger_sorun = True
+                                continue
                             if k.get("success"):
                                 yeni += 1
                                 mevcut.add((vkn, no))
                                 aktarilan.append((vkn, no))
                             else:
                                 hatalar.append(f"{no}: {_mesaj(k)[:60]}")
+                                belge_hatalari.append((vkn, no, _mesaj(k)[:200]))
                         if i % 10 == 0:
                             gunluk(f"  {sorgu}: {i}/{len(gunler)} gün sorgulandı, {bulunan} fatura görüldü.")
                     if erken is not None:
@@ -1458,7 +1526,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                 var |= {_vkn_no_anahtari(f["Satıcı VKN"], f["Belge no"]) for f in _earsiv_liste(ctx, mid, s_ay, s_yil, yon)}
                 yok = [a for a in yok if _vkn_no_anahtari(*a) not in var]
             if yok:
-                gib_sorun = True
+                gib_sorun = diger_sorun = True
                 notlar.append(f"UYARI: GİB'de görülüp E-Mükellef'e alındığı bildirilen {len(yok)} fatura son listede YOK ("
                               + ", ".join(no for _, no in yok[:5]) + (f" … +{len(yok) - 5}" if len(yok) > 5 else "")
                               + "); liste eksik, sorgu tekrarlanmalı.")
@@ -1473,6 +1541,11 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                     "satici_vkn": f["Satıcı VKN"], "satici": f["Satıcı"], "alici_vkn": f["Alıcı VKN"], "alici": f["Alıcı"],
                     "karsi": f["Satıcı"] if yon == "gelen" else f["Alıcı"], "karsi_vkn": f["Satıcı VKN"] if yon == "gelen" else f["Alıcı VKN"]}
         satirlar, sorunlu = _faturalari_isle(liste, EARSIV_KOLON, EARSIV_TUTAR, "Belge no", alanlar, isle, iptal, notlar)
+        if bilgi is not None:
+            # Çağıran (Luca öncelikli XML) bu belgeleri Luca'dan almışsa hatayı kapatabilir (21.12.2026); başka GİB sorunu ya da
+            # indirme sorunu varsa kapatmaz.
+            bilgi["gib_belge_hatasi"] = list(belge_hatalari)
+            bilgi["diger_gib_sorun"] = bool(diger_sorun or sorunlu or (gib_sorun and not belge_hatalari))
         return _fatura_sonucu(sorgu, kapsam, EARSIV_KOLON, EARSIV_TUTAR, satirlar, sorunlu, gib_sorun, notlar,
                               f"Bu ay {yon} e-arşiv faturası yok.")
     except OturumYok:
@@ -1589,6 +1662,14 @@ ADINA_KOLON = {3: "Satıcı VKN/TCKN", 2: "Satıcı", 4: "Fatura no", 5: "Düzen
 ADINA_TUTAR = {6, 7, 8, 10, 11, 12, 13, 14, 15}
 
 
+def _iptal_itiraz_durumu(v):
+    """Liste sütunundaki değer gerçek bir iptal/itiraz durumu mu. E-Mükellef bu sütunda telefon/elektrik faturalarının abone
+    (GSM, tesisat) numarasını da gösteriyor: yalnız rakamdan oluşan uzun değer durum DEĞİLDİR (21.12.2026: 58 satırın 7'sinde
+    '5321234567' gibi numara 'ACİL: İPTAL/İTİRAZ' uyarısı üretmişti). GİB'in kendi durum alanı ayrıca okunur."""
+    v = str(v or "").strip()
+    return "" if re.fullmatch(r"[\d\s+()./-]{6,}", v) else v
+
+
 def _adina_liste(ctx, mid, ay, yil):
     yol = "e-arsiv/liste/datatable_adimaduzenlenen"
     form = [("draw", "1"), ("start", "0"), ("length", "-1"), ("mukellef_id[]", str(mid)),
@@ -1645,7 +1726,7 @@ def adina_duzenlenen(ctx, mid, ay, yil, guncelle=True, iptal=lambda: False):
             listede = (vkn, no) in gelen
             if not listede:
                 eksik_gelen.append(no)
-            durum = f["İptal/İtiraz"] or iptal_itiraz.get(no, "")
+            durum = _iptal_itiraz_durumu(f["İptal/İtiraz"]) or iptal_itiraz.get(no, "")
             if durum:
                 ii.append(f"{no} ({durum})")
             satirlar.append([_tr_sayi(f[k]) if i in ADINA_TUTAR else (durum if k == "İptal/İtiraz" else f[k])
@@ -1809,6 +1890,10 @@ def iptal_itiraz(ctx, mid, ay, yil):
                 if not j.get("success"):
                     if not _kayit_yok_mesaji(m):
                         hatalar.append(f"{AYLAR[a - 1]} {y}: {m or 'yanıt yok'}")
+                        if re.search(r"aynı anda birden fazla giriş", m or "", re.I):
+                            # GİB e-Arşiv Portal oturumu başka yerde açık: dakikalarca sürüyor, ikinci ay da reddedilir (21.12.2026)
+                            hatalar.append("GİB e-Arşiv Portal oturumu başka yerde açık; diğer ay sorulmadı — birkaç dakika sonra tekrar deneyin")
+                            break
                     continue
                 liste = _tek_liste(j.get("data"))
                 if liste is None:

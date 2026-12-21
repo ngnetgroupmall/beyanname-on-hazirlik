@@ -22,7 +22,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import ayar
 import luca
@@ -30,7 +30,7 @@ import luca
 KLASOR = ayar.VERI / "luca-islem"
 BETIK_KLASORU = Path(__file__).resolve().parent.parent / "scripts" / "luca_betik"     # yalnız buradaki betikler çalışır
 os.environ.setdefault("KDV_BETIK_KLASORU", str(BETIK_KLASORU))     # betikler kardeş betiği buradan yükler (Linux sunucuda D:\ yok)
-ISLEMLER = ("durum", "ekran", "js", "betik")
+ISLEMLER = ("durum", "ekran", "js", "betik", "gcb")      # gcb: GİB İnternet VD ihracat beyannamesi listesi (gib.py)
 # okuma kipinde geçen GET dışı istekler (adres yolu + sorgu dizesi içinde aranır)
 OKUMA_DESENI = re.compile(r"(validate|kontrol|check|liste|list|getir|get|rapor|report|jasper|\.jq|sorgu|ara(ma)?\b|combo|donem|takip|indir|view|goster|bul|search|load)",
                           re.I)
@@ -53,6 +53,37 @@ def robot_izni(istek):
     if istek.get("islem") == "betik":
         return Path(str(istek.get("dosya") or "")).name in SGK_BETIKLERI
     return istek.get("islem") in ("js", "ekran")
+
+
+# Kullanıcı kararı 21.12.2026: Luca 'GİB e-Arşiv Entegrasyon' (gib_530) ekranındaki faturayı görüntüleme/indirme LucaProxy
+# robotundan geçer (Luca.downloadPost -> localhost:15822/Luca/jqRequest.do?...&_u=ea530:view|download, gövdede userid/sifre).
+# Yalnız bu iki işlem, istekte açık "robot": "gib530" ile, OKUMA kipinde (Luca'ya yazmaz) ve js/ekran işinde açılır.
+# Diğer GİB robot işleri (list530, 109 Sorgula vb.) kapalı kalır.
+GIB530_ISLEMLERI = ("ea530:view", "ea530:download")
+GIB530_GOVDE_ALANLARI = frozenset({"userid", "sifre"})
+
+
+def gib530_izni(istek):
+    """İstek LucaProxy robotuna e-Arşiv (gib_530) görüntüle/indir isteği atabilir mi: robot == 'gib530', okuma kipi, js/ekran."""
+    return istek.get("robot") == "gib530" and not istek.get("yazma") and istek.get("islem") in ("js", "ekran")
+
+
+def gib530_istegi_mi(r, u):
+    """Yerel istek yalnız izinli e-Arşiv görüntüle/indir isteği mi (yol, yöntem, port, tek _u, gövde alanları)."""
+    if not (u.scheme == "http" and (u.hostname or "") == "localhost" and u.port == ROBOT_PORT and r.method == "POST"
+            and u.path == "/Luca/jqRequest.do" and not u.params):
+        return False
+    degerler = parse_qs(u.query, keep_blank_values=True).get("_u", [])
+    if len(degerler) != 1 or degerler[0] not in GIB530_ISLEMLERI:
+        return False
+    try:
+        govde = r.post_data or ""
+    except Exception:
+        return False                                # çok parçalı/ikili gövde: alanları doğrulanamaz
+    alanlar = parse_qs(govde, keep_blank_values=True)
+    return bool(alanlar) and set(alanlar) <= GIB530_GOVDE_ALANLARI and all(len(v) == 1 for v in alanlar.values())
+
+
 YAZMA_DESENI = re.compile(r"(kaydet|save|sil|delete|guncelle|update|insert|ekle|onay|gonder|send|kes|iptal|aktar)", re.I)
 GIZLI_ALAN = re.compile(r'("?(?:[a-z_]*(?:sifre|parola|password|pass|kullanici_kodu|gib_kullanici)[a-z_]*)"?\s*[:=]\s*)("[^"]*"|[^&,}\s]*)', re.I)
 
@@ -86,6 +117,7 @@ class Baglam:
         self.param = istek.get("param") or {}
         self.yazma = bool(istek.get("yazma"))
         self.robot = robot_izni(istek)              # LucaProxy robotuna (localhost:15822) yazma isteği: yalnız SGK, açık bayrakla
+        self.gib530 = gib530_izni(istek)            # LucaProxy: yalnız e-Arşiv faturası görüntüle/indir (okuma kipi, 21.12.2026)
         self.sirket_id, self.donem_id, self.firma = str(istek.get("sirket_id") or ""), None, None
         self.ekranlar, self.diyaloglar, self.engellenen, self.yazma_istekleri, self.yeni_pencereler = [], [], [], 0, []
         self.notlar = []
@@ -179,7 +211,8 @@ def _ag_korumasi(b, ag_dosyasi):
         if (u.hostname or "") in YEREL_HOSTLAR:      # yerel yardımcı (LucaProxy): Luca dalından önce, ayrı kural
             okuma = r.method in ("GET", "HEAD", "OPTIONS") and u.path in YEREL_OKUMA_YOLLARI
             robot = bool(b.yazma and b.robot and u.port == ROBOT_PORT)
-            gecti = bool(robot or okuma or r.method == "OPTIONS")
+            gib530 = bool(getattr(b, "gib530", False) and gib530_istegi_mi(r, u))
+            gecti = bool(robot or gib530 or okuma or r.method == "OPTIONS")
             try:
                 govde_uzunluk = len(r.post_data_buffer or b"")
             except Exception:
@@ -191,7 +224,8 @@ def _ag_korumasi(b, ag_dosyasi):
             except OSError:
                 pass
             if not gecti:
-                neden = ("okuma kipi" if not b.yazma else
+                neden = ("gib530 izni yalnız e-Arşiv faturası görüntüle/indir isteğine (ea530:view/download)"
+                         if getattr(b, "gib530", False) else "okuma kipi" if not b.yazma else
                          "robot bayrağı yok (LucaProxy robotu yalnız SGK işlerinde --yazma --robot sgk ile; GİB robotu kullanılmaz)"
                          if not b.robot else f"LucaProxy portu değil ({ROBOT_PORT} bekleniyor)")
                 b.engellenen.append(f"{r.method} yerel:{u.port}{u.path} (LucaProxy; {neden})")
@@ -211,7 +245,9 @@ def _ag_korumasi(b, ag_dosyasi):
         except Exception:
             govde = "(okunamadı)"
         hedef = urlparse(r.url).path + "?" + urlparse(r.url).query
-        izinli = b.yazma or (OKUMA_DESENI.search(hedef) and not YAZMA_DESENI.search(hedef))
+        # Oturum süresi uzatma (Luca'nın 'Yenile' düğmesinin isteği): veri yazmaz, parola taşımaz; okuma kipinde de geçer
+        yenileme = urlparse(r.url).path.endswith("/RenewSessionServlet") and govde.strip() == "renew=true&"
+        izinli = b.yazma or yenileme or (OKUMA_DESENI.search(hedef) and not YAZMA_DESENI.search(hedef))
         try:
             with open(ag_dosyasi, "a", encoding="utf-8") as g:
                 g.write(json.dumps({"zaman": time.strftime("%H:%M:%S"), "yontem": r.method, "adres": _maskele(r.url)[:400],
@@ -221,7 +257,7 @@ def _ag_korumasi(b, ag_dosyasi):
         if not izinli:
             b.engellenen.append(f"{r.method} {_kisa_url(r.url)}")
             return route.abort()
-        if b.yazma:
+        if b.yazma and not yenileme:
             b.yazma_istekleri += 1                  # yazma kipinde GET dışı her Luca isteği (belirsiz sonucu kaçırmamak için)
         return route.continue_()
     b.ctx.route("**/*", yonlendir)
@@ -330,6 +366,12 @@ def calistir(ctx, istek, gunluk, iptal):
             if istek.get("ekran"):
                 b.bekle(float(istek.get("bekle") or 1))
                 b.ekran("sonra", istek.get("sayfa"))
+        elif islem == "gcb":                        # GİB Dijital VD / İnternet VD: bilgi Luca'dan okunur, doğrulama kodunu kullanıcı yazar
+            import gib
+            importlib.reload(gib)                   # gib.py güncellenince program yeniden başlatılmadan geçerli olsun
+            if b.yazma:
+                raise IslemHatasi("gcb işlemi yalnız okuma kipinde çalışır")
+            sonuc = gib.gcb(b, istek)
         elif islem == "betik":
             kaynak = Path(str(istek.get("dosya") or "")).resolve()
             if kaynak.parent != BETIK_KLASORU.resolve() or kaynak.suffix != ".py":

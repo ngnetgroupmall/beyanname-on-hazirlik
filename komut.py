@@ -38,6 +38,10 @@ Kullanım (python -X utf8 komut.py ...):
                                          --yazma: Luca'ya yazar (programda 'Luca yazma izni' açık olmalı); --diyalog kabul
                                          Paralel: program meşgulken de çalışır; her firma ayrı Luca oturumunda (luca_havuz.py),
                                          aynı firmaya gelen işler sırayla. --oturum ana: programın kendi oturumunda (boşalınca).
+  luca gcb --firma <..> --ay 11 --yil 2026 --aciklama "<amaç>" [--yalniz-bilgi]
+                                         GİB İnternet Vergi Dairesi (Mükellef Dosyası): aylık ihracat Gümrük Çıkış Beyannamesi listesi. Giriş bilgisi
+                                         Luca GİB ŞİRKET ekranından okunur; GİB'in resimli doğrulama kodunu KULLANICI ekrandaki
+                                         küçük pencereye yazar (program çözmez). --yalniz-bilgi: GİB'e girmeden bilgi var mı bakar
 
 Haberleşme: %LOCALAPPDATA%\\KdvOnHazirlik\\komut\\istek.json (bu araç yazar) ve durum.json (program yazar).
 """
@@ -498,7 +502,11 @@ def k_aktar(a):
 def k_luca(a):
     istek = {"tur": "luca", "islem": a.islem, "aciklama": a.aciklama or "", "yazma": bool(a.yazma), "ekran": bool(a.ekran)}
     if getattr(a, "robot", None):
-        if not a.yazma:
+        if a.robot == "gib530":
+            if a.yazma or a.islem not in ("js", "ekran"):
+                yaz("--robot gib530 yalnız okuma kipinde (--yazma olmadan) js/ekran ile: e-Arşiv faturası görüntüle/indir.")
+                return 2
+        elif not a.yazma:
             yaz("--robot yalnız --yazma ile (LucaProxy robotuna giden istek okuma kipinde kesilir).")
             return 2
         istek["robot"] = a.robot
@@ -527,6 +535,11 @@ def k_luca(a):
         except (OSError, ValueError) as e:
             yaz(f"--param okunamadı: {e}")
             return 2
+    if a.islem == "gcb":
+        if a.yazma or getattr(a, "robot", None):
+            yaz("gcb yalnız okuma kipinde, robotsuz çalışır.")
+            return 2
+        istek["yalniz_bilgi"] = bool(getattr(a, "yalniz_bilgi", False))
     if a.islem == "js":
         kod = Path(a.kod_dosya).read_text(encoding="utf-8") if a.kod_dosya else a.kod
         if not kod:
@@ -582,7 +595,8 @@ def _istek_birak(istek, aciklama, bekle, aralik=2, luca=False):
     yaz(f"İstek bırakıldı ({kid}): {aciklama}" + (" [paralel Luca kanalı]" if hedef != ISTEK else ""))
     bas, alindi, uyarildi, son_bilgi = time.time(), False, False, None
     while time.time() - bas < bekle:
-        time.sleep(aralik)
+        gecen = time.time() - bas                # kısa işler (Luca js/ekran, durum) 1–3 sn sürer: başta sık, sonra seyrek yoklanır
+        time.sleep(min(aralik, 0.4 if gecen < 20 else 1 if gecen < 120 else aralik))
         d = durum_oku()
         if not d or not d["canli"]:
             yaz("Program kapandı ya da yanıt vermiyor; istek geri çekildi." if _geri_cek(kid, hedef) else "Program kapandı ya da yanıt vermiyor.")
@@ -740,7 +754,10 @@ def main(argv=None):
     x.add_argument("--bekle", type=int, default=2 * 3600)
     x.set_defaults(f=k_aktar)
     x = alt.add_parser("luca", help="programın Luca oturumunda iş (ayrı Chrome açmadan)")
-    x.add_argument("islem", choices=["durum", "ekran", "js", "betik"])
+    x.add_argument("islem", choices=["durum", "ekran", "js", "betik", "gcb"],
+                   help="gcb: GİB İnternet Vergi Dairesi > Mükellef Dosyası'ndan aylık ihracat Gümrük Çıkış Beyannamesi listesi (giriş bilgisi Luca GİB ŞİRKET "
+                        "ekranından okunur; GİB'in resimli doğrulama kodunu KULLANICI ekrandaki küçük pencereye yazar)")
+    x.add_argument("--yalniz-bilgi", action="store_true", help="gcb: yalnız Luca'da GİB bilgisi kayıtlı mı diye bakar (GİB'e girmez)")
     x.add_argument("--firma")
     x.add_argument("--ay", type=int, choices=range(1, 13))
     x.add_argument("--yil", type=int)
@@ -757,8 +774,10 @@ def main(argv=None):
     x.add_argument("--ekran", action="store_true", help="durum/js: ekran görüntüsü de al")
     x.add_argument("--yazma", action="store_true", help="Luca'ya yazar (programda 'Luca yazma izni' açık olmalı)")
     x.add_argument("--diyalog", choices=["kabul", "reddet"], help="Luca onay pencerelerine cevap (kabul yalnız --yazma ile)")
-    x.add_argument("--robot", choices=["sgk"], help="LucaProxy robotu (localhost:15822) yalnız SGK işlerinde, --yazma ile; "
-                   "betikte yalnız SGK betikleri. Luca'nın GİB robotu kullanılmaz (kullanıcı kararı 11.12.2026)")
+    x.add_argument("--robot", choices=["sgk", "gib530"], help="LucaProxy robotu (localhost:15822). sgk: SGK işleri, --yazma ile; "
+                   "betikte yalnız SGK betikleri. gib530: yalnız Luca 'GİB e-Arşiv Entegrasyon' faturasını görüntüle/indir "
+                   "(ea530:view/download), --yazma OLMADAN js/ekran ile (kullanıcı kararı 21.12.2026). Luca'nın diğer GİB robot "
+                   "işleri kullanılmaz (kullanıcı kararı 11.12.2026)")
     x.add_argument("--zaman-asimi", type=int, default=900, help="sonucu en çok bu kadar bekle (sn)")
     x.add_argument("--oturum", choices=["oto", "ana"], help="ana: programın kendi Luca oturumunda (program boşalınca); "
                    "varsayılan: paralel Luca oturumunda (program meşgulken de; ayrı firmalar aynı anda)")

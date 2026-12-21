@@ -63,7 +63,7 @@ def donem_klasoru(klasor, yil, ay, *alt, gunluk=print):
     for a in alt:
         yol = yol / a
     if not yol.is_dir():
-        yol.mkdir(parents=True)
+        yol.mkdir(parents=True, exist_ok=True)
         gunluk(f"Klasör açıldı: {yol}")
     return yol
 
@@ -234,7 +234,8 @@ def emukellef_kaydet(firma, klasor, yil, ay, sonuclar, ek_bilgi, gunluk=print):
             continue
     kok = _bos_ad(hedef, ad, [".json", ".xlsx"])
     if kok != ad:
-        gunluk(f"UYARI: Bugünkü sonuç dosyası farklı içerikle zaten var; yeni ad verildi: {kok}. Eskisini kontrol edip silin.")
+        gunluk(f"UYARI: Bugünkü sonuç dosyası farklı içerikle zaten var; yeni ad verildi: {kok}. Eski dosyayı SİLMEYİN: "
+               "birikimli özet, dönemin bütün sonuç dosyalarını okur.")
     veri = {"schema_version": 1, "firma": firma, "donem": donem_adi, "yil": yil, "ay": ay,
             "olusturma": datetime.now().strftime("%d.%m.%Y %H:%M:%S"), **ek_bilgi, "sonuclar": sonuclar}
     j = guvenli_yaz(hedef / f"{kok}.json", json.dumps(veri, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -332,7 +333,7 @@ def beyanname_kaydet(firma, klasor, belge, gunluk=print):
                "KURUMLAR": ("Kurumlar", f"{belge['donem_yil']}")}[belge["tur"]]
         hedef = firma_klasoru(klasor) / "Beyannameler" / alt[0] / alt[1]
         if not hedef.is_dir():
-            hedef.mkdir(parents=True)
+            hedef.mkdir(parents=True, exist_ok=True)
             gunluk(f"Klasör açıldı: {hedef}")
     else:
         hedef = donem_klasoru(klasor, belge["donem_yil"], belge["donem_ay"], "04_Beyannameler", gunluk=gunluk)
@@ -488,7 +489,7 @@ def tebligat_kaydet(firma, klasor, belge, pdf, gunluk=print):
     PDF'i eksikse tamamlar. Döner: (yollar, durum)"""
     hedef = firma_klasoru(klasor) / "E-Tebligat"
     if not hedef.is_dir():
-        hedef.mkdir(parents=True)
+        hedef.mkdir(parents=True, exist_ok=True)
         gunluk(f"Klasör açıldı: {hedef}")
     imzali = belge["bayt"]
     uz_ham = ".pdf" if imzali[:5] == b"%PDF-" else ".imz"
@@ -522,7 +523,7 @@ GIRIS_CIKIS_BASLIK = ["Kayıt no", "Şube", "Belge türü", "TCKN", "Ad Soyad", 
 def giris_cikis_klasoru(klasor, yil, ay, gunluk=print):
     hedef = firma_klasoru(klasor) / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}" / GIRIS_CIKIS_KLASORU
     if not hedef.is_dir():
-        hedef.mkdir(parents=True)
+        hedef.mkdir(parents=True, exist_ok=True)
         gunluk(f"Klasör açıldı: {hedef}")
     return hedef
 
@@ -613,7 +614,7 @@ def giris_cikis_toplu_excel_kaydet(yil, ay, kayitlar, firma_bilgi, gunluk=print)
     """Toplu indirme: tüm mükelleflerin bir aylık listesi -> <kök>\\_Genel\\SGK İşe Giriş Çıkış\\. firma_bilgi: {mid: (ad, klasör|None)}."""
     hedef = Path(FIRMALAR).joinpath(*GIRIS_CIKIS_GENEL)
     if not hedef.is_dir():
-        hedef.mkdir(parents=True)
+        hedef.mkdir(parents=True, exist_ok=True)
         gunluk(f"Klasör açıldı: {hedef}")
     bas = [f"Tüm mükellefler — {AYLAR[ay - 1]} {yil} SGK işe giriş / işten çıkış bildirgeleri (E-Mükellef listesi)",
            f"{len({k['mid'] for k in kayitlar})} mükellef, {len(kayitlar)} bildirge. PDF'ler klasörü tanımlı firmaların "
@@ -643,7 +644,7 @@ def ozet_kaydet(klasor, yil, ay, firma, metin, gunluk=print):
         if eskiler and govde(eskiler[-1].read_text(encoding="utf-8")) == govde(metin):
             gunluk(f"Aynı kontrol özeti zaten var, yeniden yazılmadı: {eskiler[-1].name}")
             return eskiler[-1], "ayni"
-    except OSError:
+    except (OSError, ValueError):     # bozuk/başka kodlamalı eski özet: aynı sayılmaz, yenisi yazılır
         pass
     ad = temiz_ad(f"{on_ek} (sorgu {datetime.now():%d.%m.%Y})")
     kok = _bos_ad(hedef, ad, [".md"])
@@ -658,25 +659,8 @@ def _xlsx_hucre_ozeti(bayt):
     """Excel'in TÜM sayfalarının (ad, sıra ve hücre değerleri) özeti. Luca aynı raporu her indirmede farklı baytla üretir
     (hücreler aynı); 'aynı içerik' karşılaştırması bu yüzden hücreler üzerinden yapılır. Yalnız ilk sayfaya bakılmaz: ilk sayfası
     aynı, sonraki sayfası farklı iki dosya AYNI sayılmaz (eski kebirin silinme kararı da bu özete dayanır). Okunamayan dosya hata verir."""
-    import warnings
-    from openpyxl import load_workbook
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        wb = load_workbook(io.BytesIO(bayt), read_only=True)
-    try:
-        h = hashlib.sha256()
-        for i, ad in enumerate(wb.sheetnames):
-            ws = wb[ad]
-            h.update(f"\x00sayfa {i}\x00{ad!r}\x00".encode("utf-8"))     # sayfanın sırası ve adı
-            if not hasattr(ws, "iter_rows"):     # grafik sayfası: hücre yok, yalnız adı ve sırası özete girer
-                continue
-            if hasattr(ws, "reset_dimensions"):
-                ws.reset_dimensions()            # Luca dosyalarında boyut bilgisi yanlış (A1)
-            for r in ws.iter_rows(values_only=True):
-                h.update(repr(r).encode("utf-8"))
-        return h.hexdigest()
-    finally:
-        wb.close()
+    import xlsx_oku
+    return xlsx_oku.ozet(bayt)                      # aynı baytlar bu çalıştırmada okunduysa yeniden açılmaz
 
 
 def _indirme_sirasi(p):
@@ -725,7 +709,7 @@ def luca_kaydet(firma, klasor, yil, ay, tur, bayt, bas, bit, gunluk=print):
     elif tur == "bordro":                       # kdv-genel kural 9: MUHSGK işleri <Firma>\Beyannameler\MUHSGK\<YYYY-AA>\
         hedef = firma_klasoru(klasor) / "Beyannameler" / "MUHSGK" / f"{yil}-{ay:02d}"
         if not hedef.is_dir():
-            hedef.mkdir(parents=True)
+            hedef.mkdir(parents=True, exist_ok=True)
             gunluk(f"Klasör açıldı: {hedef}")
         on_ek = temiz_ad(f"{firma} {AYLAR[ay - 1]} {yil} Luca Bordro Dokumu")
     else:

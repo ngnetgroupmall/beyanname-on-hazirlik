@@ -58,6 +58,104 @@ class Iptal(LucaHatasi):
     """Kullanıcı durdurdu (hata sayılmaz)."""
 
 
+class LucaKilitli(LucaHatasi):
+    """Luca ekranı zaman aşımıyla kilitlendi ('Zaman Aşımı - Parola Girişi' penceresi): oturum yeniden açılmalı."""
+
+
+# Luca'nın ekran zamanlayıcısı (javascript/common.js, 21.12.2026'da okundu): sayaç frm3'te çalışır (timeout 1.790.000 ms ≈ 30 dk) ve
+# yalnız frm3'te yeni sayfa açılınca ya da "Yenile" (loadXMLDoc(0)) ile sıfırlanır; programın arka plan istekleri (.jq) sıfırlamaz.
+# 28. dakikada "Zaman Aşımı … Yenile" penceresi (#yenile_window), 30. dakikada "Zaman Aşımı - Parola Girişi" (#parola_yenile_window,
+# #timeoutParola) çıkar ve bütün çerçeveler #overlaybase perdesiyle örtülür: firma kutusundaki "Tamam" tıklanamaz. Günlükteki
+# "Frame.click: Timeout" (53 kez, hepsi '#overlaybase intercepts pointer events') ve ardından gelen "açık firma beklenenle aynı
+# değil" hatalarının (190 kez) kökü buydu.
+_ENGEL_JS = """() => {
+    const gor = e => { if (!e) return false; const s = getComputedStyle(e);
+        return s.display !== 'none' && s.visibility !== 'hidden' && e.getClientRects().length > 0; };
+    if (gor(document.querySelector('#parola_yenile_window')) || gor(document.querySelector('#timeoutParola'))) return 'parola';
+    if (gor(document.querySelector('#yenile_window')) || gor(document.querySelector('#yenile'))) return 'yenile';
+    return gor(document.querySelector('#overlaybase')) ? 'katman' : '';
+}"""
+_ENGEL_ONCELIK = {"": 0, "katman": 1, "yenile": 2, "parola": 3}
+
+
+def engel_bak(pg):
+    """Luca penceresini örten bir şey var mı: '' (yok) | 'katman' (başka ekrandan kalan pencere perdesi) | 'yenile' (zaman aşımı
+    uyarısı) | 'parola' (ekran kilitli, parola istiyor). Salt okunur; hiçbir değer okumaz."""
+    durum = ""
+    for fr in pg.frames:
+        try:
+            d = fr.evaluate(_ENGEL_JS)
+        except Exception:
+            continue
+        if _ENGEL_ONCELIK.get(d, 0) > _ENGEL_ONCELIK[durum]:
+            durum = d
+    return durum
+
+
+def oturum_yenile(pg, pencere=False):
+    """Luca oturum süresini ve ekran sayacını uzatır (zaman aşımı penceresindeki 'Yenile' düğmesinin yaptığı istek:
+    RenewSessionServlet, renew=true). Parola istemez, parola göndermez; parola penceresi açıkken ÇAĞRILMAZ.
+    pencere=False (sessiz, canlı tutma): yalnız istek + sayaç sıfırlama; ekrandaki pencere/perdelere dokunmaz.
+    pencere=True (uyarı penceresi açıkken): Luca'nın kendi loadXMLDoc(0) işlevi (perdeyi de kaldırır). -> çağrıldı mı."""
+    fr = pg.frame(name="frm3")
+    if fr is None:
+        return False
+    try:
+        return bool(fr.evaluate("""pencere => {
+            if (document.querySelector('#timeoutParola')) return false;
+            if (pencere) {
+                if (typeof loadXMLDoc !== 'function') return false;
+                loadXMLDoc(0);
+                const w = document.querySelector('#yenile_window');
+                if (w && window.$j) $j(w).detach();
+                return true;
+            }
+            if (typeof StartSessionTimerToDisplay !== 'function') return false;
+            fetch('RenewSessionServlet', {method: 'POST', credentials: 'same-origin',
+                  headers: {'Content-type': 'application/x-www-form-urlencoded'}, body: 'renew=true&'})
+                .then(r => { if (r.ok && !document.querySelector('#timeoutParola')) StartSessionTimerToDisplay(); })
+                .catch(() => {});
+            return true;
+        }""", bool(pencere)))
+    except Exception:
+        return False
+
+
+def engel_kaldir(pg, gunluk=None):
+    """Tıklamayı engelleyen Luca penceresini giderir. Zaman aşımı uyarısında 'Yenile' yapılır; başka ekrandan kalan perde Luca'nın
+    kendi hideOverlay() işleviyle kaldırılır. Ekran parola istiyorsa (kilit) hiçbir şey atlanmaz: LucaKilitli. -> ilk durum."""
+    d = engel_bak(pg)
+    if d == "yenile":
+        oturum_yenile(pg, pencere=True)
+        time.sleep(1.5)
+        if gunluk:
+            gunluk("Luca: zaman aşımı uyarısı çıkmıştı, oturum süresi 'Yenile' ile uzatıldı.")
+        d2 = engel_bak(pg)
+        if d2 == "parola":
+            d = d2
+        elif d2 == "katman":
+            d = "yenile+katman"
+    if d == "parola":
+        raise LucaKilitli("Luca ekranı zaman aşımıyla kilitlenmiş (parola istiyor); Luca'ya yeniden giriş gerekiyor.")
+    if d in ("katman", "yenile+katman"):
+        fr = pg.frame(name="frm3")
+        try:
+            if fr is not None:
+                fr.evaluate("() => { if (typeof hideOverlay === 'function') hideOverlay(); }")
+        except Exception:
+            pass
+        if engel_bak(pg) == "katman":               # hideOverlay yoksa / yarıda kaldıysa: perdeyi çerçeve çerçeve gizle
+            for c in pg.frames:
+                try:
+                    c.evaluate("""() => { const o = document.querySelector('#overlaybase'); if (o) o.style.display = 'none';
+                        document.querySelectorAll('select').forEach(s => { if (s.style.visibility === 'hidden') s.style.visibility = 'visible'; }); }""")
+                except Exception:
+                    pass
+        if gunluk and d == "katman":
+            gunluk("Luca: önceki ekrandan kalan pencere perdesi kaldırıldı.")
+    return d
+
+
 def luca_sayfasi(ctx):
     """Programın tarayıcısında açık Luca uygulama sayfasını bulur (yoksa None).
     Luca, ortak giriş ekranından ayrı bir pencerede açılır; o pencere de aynı tarayıcıya aittir."""
@@ -575,7 +673,10 @@ def secili_firma(pg):
     return fr.evaluate("""() => {
         const s = document.querySelector('select[name=SirketCombo]'), d = document.querySelector('select[name=DonemCombo]');
         return {sirket_id: s.value, sirket: s.options[s.selectedIndex] ? s.options[s.selectedIndex].text.trim() : '',
-                donem_id: d.value, donem: d.options[d.selectedIndex] ? d.options[d.selectedIndex].text.trim() : ''};
+                donem_id: d.value, donem: d.options[d.selectedIndex] ? d.options[d.selectedIndex].text.trim() : '',
+                // kutu değiştirilmiş ama 'Tamam'la onaylanmamış: kutudaki firma Luca'da açık DEĞİL (21.12.2026)
+                bekleyen: Array.from(document.querySelectorAll('button')).some(
+                    b => (b.innerText || '').trim() === 'Tamam' && b.offsetParent !== null)};
     }""")
 
 
@@ -615,6 +716,11 @@ def oturum_var_mi(ctx):
     if pg is None:
         return False, "Luca uygulama penceresi bulunamadı"
     try:
+        if engel_bak(pg) == "parola":               # ekran kilitli: .jq istekleri cevap verse de firma değiştirilemez (21.12.2026)
+            return False, "Luca ekranı zaman aşımıyla kilitlenmiş (parola istiyor)"
+    except Exception:
+        pass
+    try:
         s = secili_firma(pg)
     except Exception as e:
         return False, f"Luca penceresi bulundu ({urlparse(pg.url).hostname}{urlparse(pg.url).path}) ama firma kutusu okunamadı: {str(e).splitlines()[0][:150]}"
@@ -622,6 +728,7 @@ def oturum_var_mi(ctx):
         donem_bilgisi(ctx, pg, s["sirket_id"], s["donem_id"])
     except Exception as e:
         return False, f"Luca penceresi ve firma ({s['sirket']}) bulundu ama Luca sorgusu cevap vermedi: {str(e).splitlines()[0][:150]}"
+    oturum_yenile(pg)                               # ekran sayacı arka plan istekleriyle sıfırlanmaz: Luca'nın 'Yenile'si
     return True, f"{urlparse(pg.url).hostname} — açık firma: {s['sirket']}"
 
 
@@ -650,8 +757,10 @@ def donem_sec(secenekler, ay_bas, ay_son):
 def firma_sec(pg, sirket_id, yil, ay, gunluk, iptal=lambda: False):
     """Luca'da firmayı ve KDV ayıyla örtüşen mali dönemi seçer; seçili dönem kimliğini döner."""
     ay_bas, ay_son = date(yil, ay, 1), date(yil, ay, calendar.monthrange(yil, ay)[1])
+    if engel_bak(pg) == "parola":                   # kilitli ekranda "zaten açık" kısa yolu da güvenilmez
+        raise LucaKilitli("Luca ekranı zaman aşımıyla kilitlenmiş (parola istiyor); Luca'ya yeniden giriş gerekiyor.")
     s = secili_firma(pg)
-    if s["sirket_id"] == str(sirket_id):
+    if s["sirket_id"] == str(sirket_id) and not s.get("bekleyen"):
         acik = donem_sec([(s["donem_id"], s["donem"])], ay_bas, ay_son)
         if acik and acik[2]:                        # açık dönem ayın başını içeriyor (ay ortasında değişen dönemde listeden seçilir)
             gunluk(f"Luca: firma zaten açık ({s['sirket']}, {s['donem']}).")
@@ -659,6 +768,25 @@ def firma_sec(pg, sirket_id, yil, ay, gunluk, iptal=lambda: False):
     fr = _cerceve(pg, "frm4")
     if not fr.query_selector(f"select[name=SirketCombo] option[value='{sirket_id}']"):
         raise LucaHatasi(f"Luca firma listesinde {sirket_id} numaralı firma yok.")
+    engel_kaldir(pg, gunluk)                        # zaman aşımı uyarısı / kalan perde: kutu ve 'Tamam' tıklanabilsin
+    try:
+        return _firma_degistir(pg, fr, sirket_id, yil, ay, ay_bas, ay_son, gunluk, iptal)
+    except Exception:
+        _firma_vazgec(fr)                           # kutu yeni firmada, oturum eskisinde kalmasın
+        raise
+
+
+def _firma_vazgec(fr):
+    """Yarıda kalan firma değişikliğini geri alır (kutudaki 'Vazgeç'); en iyi çaba, hata vermez."""
+    try:
+        vz = fr.locator("button:visible", has_text=re.compile(r"^\s*Vazgeç\s*$"))
+        if vz.count() == 1:
+            vz.first.evaluate("b => b.click()")
+    except Exception:
+        pass
+
+
+def _firma_degistir(pg, fr, sirket_id, yil, ay, ay_bas, ay_son, gunluk, iptal):
     fr.select_option("select[name=SirketCombo]", str(sirket_id))      # change olayı: dönem listesi yenilenir
     donem_id, donem_metni = None, None
     son = time.time() + 15
@@ -674,18 +802,48 @@ def firma_sec(pg, sirket_id, yil, ay, gunluk, iptal=lambda: False):
     fr.select_option("select[name=DonemCombo]", donem_id)
     if iptal():
         raise Iptal("İptal edildi.")
-    fr.click("button")
+    _firma_tamam_tikla(fr, gunluk)
     son = time.time() + 45
     while time.time() < son:
-        time.sleep(1)
+        time.sleep(0.4)
         try:
             s = secili_firma(pg)
         except Exception:
             continue
-        if s["sirket_id"] == str(sirket_id) and s["donem_id"] == str(donem_id):
+        if s["sirket_id"] == str(sirket_id) and s["donem_id"] == str(donem_id) and not s.get("bekleyen"):
             gunluk(f"Luca: firma açıldı ({s['sirket']}, {s['donem']}).")
             return donem_id
     raise LucaHatasi("Luca'da firma değişimi doğrulanamadı (45 sn).")
+
+
+def _firma_tamam_tikla(fr, gunluk):
+    """Firma kutusundaki değişikliği 'Tamam'la onaylar. Başka ekrandan kalan bir uyarı penceresi tıklamayı engellerse
+    (21.12.2026: Frame.click zaman aşımı, kutu yeni firmada kalıp firma açılmamıştı) düğme hâlâ görünür ve değişiklik
+    beklemedeyse JS ile tıklanır. Tamam yoksa hata verilir (eski 'ilk düğmeye bas' davranışı pencere büyütmeye basabiliyordu)."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    tm = fr.locator("button:visible", has_text=re.compile(r"^\s*Tamam\s*$"))
+    try:
+        tm.first.wait_for(state="visible", timeout=10_000)
+    except PlaywrightTimeout:
+        raise LucaHatasi("Luca firma kutusunda 'Tamam' düğmesi çıkmadı; firma değiştirilemedi.")
+    if tm.count() != 1:
+        raise LucaHatasi(f"Luca firma kutusunda {tm.count()} 'Tamam' düğmesi var; hangisine basılacağı belirsiz, firma değiştirilmedi.")
+    try:
+        tm.first.click(timeout=10_000)
+        return
+    except PlaywrightTimeout:
+        pass
+    engel_kaldir(fr.page, gunluk)                   # kilitliyse LucaKilitli (kilit JS tıklamasıyla atlanmaz)
+    try:
+        tm.first.click(timeout=5_000)
+        return
+    except PlaywrightTimeout:
+        pass
+    if tm.count() == 1 and tm.first.is_visible() and tm.first.is_enabled():
+        gunluk("Luca: firma 'Tamam' düğmesi başka bir pencereyle engellendi; JS ile tıklanıyor.")
+        tm.first.evaluate("b => b.click()")
+        return
+    raise LucaHatasi("Luca firma 'Tamam' düğmesine tıklanamadı (engelleyen pencere olabilir); firma değiştirilemedi.")
 
 
 def _kebir_formu():
@@ -700,27 +858,20 @@ def _kebir_formu():
 
 def xlsx_satirlari(bayt):
     """Luca'nın 'Excel Liste' dosyasının ilk sayfasındaki satırlar (dosyadaki boyut bilgisi yanlış olduğundan sıfırlanır)."""
-    import warnings
-    from openpyxl import load_workbook
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        wb = load_workbook(io.BytesIO(bayt), read_only=True)
-    try:
-        ws = wb.worksheets[0]
-        ws.reset_dimensions()
-        return [list(r) for r in ws.iter_rows(values_only=True)]
-    finally:
-        wb.close()
+    import xlsx_oku
+    return xlsx_oku.satirlar(bayt)                  # tek geçiş: hücre özeti de saklanır (kayıtta dosya yeniden okunmaz)
 
 
-def kebir_xlsx_kontrol(bayt):
-    """Geçerli xlsx mi ve beklenen başlık yapısında mı? Uyarı listesi döner (boş = sorun yok)."""
+def kebir_xlsx_kontrol(bayt, satirlar=None):
+    """Geçerli xlsx mi ve beklenen başlık yapısında mı? Uyarı listesi döner (boş = sorun yok).
+    satirlar: dosya zaten okunduysa (xlsx_satirlari) verilir; büyük kebir ikinci kez okunmaz."""
     uyarilar = []
     try:
         with zipfile.ZipFile(io.BytesIO(bayt)) as z:
             if "xl/workbook.xml" not in z.namelist():
                 return ["İndirilen dosya Excel (xlsx) değil."]
-        satirlar = xlsx_satirlari(bayt)
+        if satirlar is None:
+            satirlar = xlsx_satirlari(bayt)
         ilk = satirlar[0] if satirlar else []
         dolu = [v for v in ilk if v not in (None, "")]
         if not dolu or not str(dolu[0]).upper().startswith(KEBIR_BASLIK_ILK):
@@ -744,6 +895,8 @@ def _musteri_id(pg):
 
 def _acik_firma_dogrula(pg, sirket_id, donem_id):
     s = secili_firma(pg)
+    if s.get("bekleyen"):
+        raise LucaHatasi("Luca'da onaylanmamış firma değişikliği var (firma kutusu 'Tamam' bekliyor); işlem durduruldu.")
     if s["sirket_id"] != str(sirket_id) or s["donem_id"] != str(donem_id):
         raise LucaHatasi("Luca'da açık firma/dönem değişmiş; işlem durduruldu (tarayıcıda firmayı değiştirmeyin).")
     return s
@@ -796,7 +949,9 @@ def _listeye_cevir(form, alanlar):
 
 # "Dosya üretilmedi" durumunda rapor yeniden istenir. Canlı ölçüm (20.11.2026, 9 firma): ilk istekten 3-40 sn sonra hazır oluyor;
 # programda 45 sn sonra da hazır olmayan görüldü. Toplam bekleme ~3 dakika.
-RAPOR_ARA_SN = (2, 4, 8, 15, 20, 20, 30, 30, 30, 30)   # denemeler arasındaki bekleme
+# Denemeler arasındaki bekleme. 21.12.2026 günlük ölçümü (366 kebir): %27'si ilk istekte boş dönüyor, hazır olma anı 6–80 sn
+# arasında dağınık; eski aralıklarda (… 15, 20, 20) hazır olan rapor ortalama 8–10 sn boşuna bekleniyordu.
+RAPOR_ARA_SN = (2, 4, 6, 8, 8, 10, 10, 10, 12, 12, 15, 15, 20, 30, 30)
 RAPOR_DENEME = len(RAPOR_ARA_SN) + 1
 
 
@@ -879,6 +1034,7 @@ def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, ip
     son = time.time() + zaman_asimi_sn
     son_aciklama = ""
     hata_basi = None                                # hata durumunun ilk görüldüğü an (kesintisiz sürüyorsa)
+    yoklama = 0
     while True:
         if iptal():
             try:
@@ -888,7 +1044,8 @@ def _rapor_iste(ctx, pg, sirket_id, donem_id, rapor_tur, sayfa, form, gunluk, ip
             raise Iptal("İptal edildi.")
         if time.time() > son:
             raise LucaHatasi(f"{ad} {zaman_asimi_sn} sn içinde hazırlanmadı (son durum: {son_aciklama}).")
-        time.sleep(1.5)
+        yoklama += 1
+        time.sleep(0.7 if yoklama <= 3 else 1.5)    # küçük raporlar 1–2 sn'de hazır: ilk yoklamalar sık, sonrası eski aralıkta
         t = _json_post(ctx, pg, "genel/rapor_takip.jq", takip_govde, sayfa, zaman_ms=_kalan_ms(bitis, 120_000)) or {}
         aciklama = t.get("durumAciklama") or ""
         durum = t.get("durum")
@@ -963,7 +1120,8 @@ def akilli_entegrasyon_listesi(ctx, pg, sirket_id, yon, bas, bit, iptal=lambda: 
     [{belge_tarihi, ettn, belge_numarasi, alici_vkn_tckn, alici_unvan_ad_soyad, onay_durumu, fis_no, iptal_itiraz,
       iptal_itiraz_durumu, belge_turu, entegrasyon_tur, mukerrer_sayisi, ...}]. Luca'ya henüz getirilmemiş belgeler burada yoktur."""
     tur, gelir_gider = AE_TURLERI[yon]
-    if secili_firma(pg)["sirket_id"] != str(sirket_id):
+    s = secili_firma(pg)
+    if s["sirket_id"] != str(sirket_id) or s.get("bekleyen"):
         raise LucaHatasi("Luca'da açık firma değişmiş; işlem durduruldu.")
     tum, ilk_belge, bitti = [], None, False
     for sayfa_no in range(1, 51):

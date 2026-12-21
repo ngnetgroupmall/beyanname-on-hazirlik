@@ -63,6 +63,12 @@ class MasaustuHatasi(mihsap.MihsapHatasi):
     """Sorgu hatası (sonuç 'hata' olur, otomatik tekrar denenebilir)."""
 
 
+# Entegratör portalının giriş bilgisi/yetki hataları: beklemekle düzelmez; her deneme portala yanlış şifreyle yeniden giriş demektir
+# (21.12.2026: günlükte süresi dolmuş TÜRMOB şifresi ve hatalı şifre üçer kez denenmişti).
+KALICI = re.compile(r"şifre\w*\s+süresi\s+dolmuş|kullanıcı adı/şifre|giriş başarısız|gerekli yetkiniz yok", re.I)
+PORTAL_DUSTU = re.compile(r"portal oturumu (düşmüş|başka mükellefe ait)", re.I)
+
+
 class MasaustuEngel(Exception):
     """Mihsap Desktop kullanılamıyor (kapalı / portsuz / giriş yok / elle işlem gerekli): bu çalıştırmada yeniden denenmez."""
 
@@ -543,12 +549,17 @@ def _sorgu(pg, f, vkn, ay, yil, gunluk, iptal):
             if sorun:
                 sorunlar.append(sorun)
                 continue
+            portal_dustu = False
             for sekme, anahtar, uc, yon in SEKMELER:
-                if md_engel:
+                if md_engel or portal_dustu:
                     break
                 if all((u["id"], sekme, b, e) in parca for b, e in araliklar):
                     continue
                 dugme = pg.locator(".ant-tabs-tab-btn:visible", has_text=re.compile(rf"^\s*{re.escape(sekme)}\s*$")).first
+                try:                                # ekran yeni açıldı: sekmeler çizilmeden "bu liste yok" denmesin (boş liste
+                    dugme.wait_for(state="visible", timeout=5000)      # 30 dk önbelleğe giriyordu, 21.12.2026)
+                except Exception:
+                    pass
                 if not dugme.count():
                     sorunlar.append(f"{u['ad']}: '{sekme}' sekmesi yok")
                     for b, e in araliklar:
@@ -566,6 +577,9 @@ def _sorgu(pg, f, vkn, ay, yil, gunluk, iptal):
                         break
                     except MasaustuHatasi as x:
                         sorunlar.append(str(x))
+                        if PORTAL_DUSTU.search(str(x)):     # entegratör portal oturumu yok: kalan listeler de aynı hatayı verir
+                            portal_dustu = True
+                            break
                     except luca.Iptal:
                         raise
                     except Exception as x:          # Playwright zaman aşımı vb.: bu parça eksik kalır, diğerleri sürer
@@ -593,4 +607,7 @@ def _sorgu(pg, f, vkn, ay, yil, gunluk, iptal):
         gunluk(f"Mihsap Desktop: uygulamanın kendi {len(koruma.gecen)} yazma isteği geçti ({', '.join(sorted(set(koruma.gecen))[:3])}).")
     if md_engel:
         s["_md_engel"] = md_engel
+    if s.get("durum") == "hata" and sorunlar and not md_engel and all(KALICI.search(x) for x in sorunlar):
+        s["kalici"] = True                          # otomatik tekrar yok: yanlış şifreyle yeniden deneme portal hesabını kilitleyebilir
+        s["mesaj"] += " (Entegratör giriş bilgisi düzeltilmeden tekrar denenmez.)"
     return s

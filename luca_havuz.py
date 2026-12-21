@@ -323,8 +323,10 @@ class LucaHavuzu:
                     self.geri(kid, "hata", neden=v.get("hata") or "başlamadan durdu", luca={"durum": "hata", "hata": v.get("hata")})
             else:
                 self.ardisik_hata = 0
-                r.update({"oturum": True, "sirket": istek.get("sirket_id"), "donem": (istek.get("ay"), istek.get("yil"))})
                 ozet = v.get("ozet") or {}
+                tamam = ozet.get("durum") == "bitti"    # hata ile biten işte açık firma belirsiz: "bu işçide açık" sayılmaz
+                r.update({"oturum": True, "sirket": istek.get("sirket_id") if tamam else None,
+                          "donem": (istek.get("ay"), istek.get("yil")) if tamam else None})
                 ozet["isci"] = no
                 self.geri(kid, "bitti" if ozet.get("durum") == "bitti" else "hata", neden=ozet.get("hata"), luca=ozet)
             self.dagit()

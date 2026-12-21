@@ -11,6 +11,7 @@ Tarayıcı varsayılan olarak ARKA PLANDA (penceresiz) çalışır; giriş gerek
 Luca: aynı tarayıcıda ayrı pencere. Luca sorguları (luca_sorgu.py) salt okunurdur; Luca oturumu E-Mükellef'ten bağımsızdır
 (biri düşerse diğerinin sorguları çalışmaya devam eder). Ayrıntı: LUCA_NOTLARI.md.
 """
+import contextlib
 import json
 import os
 import queue
@@ -166,6 +167,44 @@ def _luca_oto_hata(neden, kalici=False):
         if kalici or LUCA_OTO["hata"] >= 2:
             LUCA_OTO["dur"] = neden
     return GirisYapilamadi(neden)
+
+
+# ---------------------------------------------------------------- paralel koşu: Luca şeridi (22.12.2026)
+# Bir koşuda Luca sorguları ayrı bir Luca oturumunda (LucaSerit: kendi iş parçacığı + Chrome profili), E-Mükellef/Mihsap sorguları ana
+# işçide aynı anda çalışır. Şerit kullanılamazsa koşu eskisi gibi sırayla yürür. Ayar: ayarlar.json 'paralel_kosu' (varsayılan açık).
+SERIT_BOSTA_KAPAN = 15 * 60     # boşta kalan şeridin tarayıcısı kapanır
+SERIT_CEZA = 15 * 60            # oturumu açılamayan / düşen şerit bu süre denenmez (hesap kilitlenmesin)
+SERIT_HAVUZ_SINIRI = 3          # aynı hesapla en çok 4 oturum (ana + 3 işçi) canlıda görüldü: 3 havuz işçisi açıkken şerit açılmaz
+SERIT_DUSTU = object()          # calistir(): şeridin Luca oturumu düştü; kalan Luca sorguları ana oturumda sürer
+_GIB_KILITLERI = {}             # Luca şirket no -> RLock: aynı firmada GİB'e giden Luca işi iki oturumdan aynı anda yapılmaz
+_GIB_KILIT_KILIDI = threading.Lock()
+
+
+def paralel_kosu_acik():
+    v = ayar.ayarlari_oku().get("paralel_kosu", True)
+    return str(v).strip().lower() not in ("false", "0", "hayir", "hayır", "kapali", "kapalı")
+
+
+def havuz_isci_sayisi():
+    """Şu an açık Luca havuz işçileri (luca_havuz.LucaIsci iş parçacıkları)."""
+    return sum(1 for t in threading.enumerate() if t.name.startswith("luca-isci-"))
+
+
+class SeritIsi:
+    """Koşunun Luca bölümü. İşi İLK alan yürütür: şerit oturumunu açınca alır; ana işçi kendi sorgularını şerit hazır olmadan
+    bitirirse o alır (şerit girişi beklenmez, aynı sorgu iki kez çalışmaz)."""
+
+    def __init__(self, islev, kalan):
+        self.islev, self.kalan = islev, list(kalan)     # kalan: şeridin çalıştıramadığı, ana işçiye dönen sorgular
+        self.durdu = self.hata = self.sahip = None
+        self.bitti = threading.Event()
+        self._kilit = threading.Lock()
+
+    def al(self, kim):
+        with self._kilit:
+            if self.sahip is None:
+                self.sahip = kim
+            return self.sahip == kim
 
 
 def hizmet(anahtar):
@@ -406,6 +445,7 @@ class Isci:
         self.luca_hesap = "ana"                     # bu işçinin Luca hesabı (luca_kasasi.HESAPLAR)
         self.salt_okuma = False                     # True: Luca'ya hiçbir şey yazılmaz (GİB'den Getir, ünvan, UTTS kaydı, komut yazması)
         self.yan = None                             # ikinci Luca hesabının oturumu (LucaYanOturum; ilk ihtiyaçta açılır)
+        self.serit = None                           # paralel koşunun Luca şeridi (LucaSerit; ilk ihtiyaçta açılır)
         self.onizleme_adi = getattr(self, "onizleme_adi", "Ana")    # canlı önizlemedeki kaynak adı (alt sınıf önceden verebilir)
         self._izleyici = None                       # onizleme.SayfaIzleyici (yalnız bu işçinin iş parçacığında kullanılır)
         if baslat:
@@ -488,6 +528,8 @@ class Isci:
     def _g_onizle(self, sessiz=True):
         """Arayüz önizlemeyi açtı/kapattı/boyutladı: boşta duran işçi de hemen eşitlesin ve o anki görüntüyü versin."""
         self._onizleme_esitle()
+        if self.serit is not None:
+            self.serit.gonder("onizle")
 
     def _calis(self):
         try:
@@ -523,9 +565,13 @@ class Isci:
                             onizleme.DEPO.mesgul_yaz(self.onizleme_adi, False)
                             self._olay("gorev_bitti", {"sira": sira, "gorev": gorev})   # hangi görevin bittiği (komut kanalı için)
                             self._olay("calisiyor", False)
+                if self.serit is not None:
+                    self.serit.gonder("kapat")      # iptal işareti ortak: kapat() onu zaten kurdu
                 if self.yan is not None:
                     self.yan._tarayici_kapat()
                 self._tarayici_kapat()
+                if self.serit is not None:
+                    self.serit.thread.join(timeout=4)
         except Exception as e:
             self._log(f"HATA: tarayıcı motoru başlatılamadı: {e}")
             self._olay("calisiyor", False)
@@ -675,6 +721,54 @@ class Isci:
         """Firmanın Luca hesabına göre Luca işini yapacak oturum: ana işçi ya da ikinci hesabın yan oturumu."""
         return self._yan_al() if (f or {}).get("luca_hesap") == "ikinci" else self
 
+    # ---- paralel koşu: Luca şeridi (22.12.2026)
+    def _serit_kur(self):
+        return LucaSerit(self)
+
+    def _serit_al(self, f):
+        """-> (şerit | None, neden). Neden doluysa koşu sırayla yürür; None + '' = ayar kapalı (günlüğe yazılmaz)."""
+        if not paralel_kosu_acik():
+            return None, ""
+        if (f or {}).get("luca_hesap") == "ikinci":
+            return None, "firma ikinci Luca hesabında"
+        if str(ayar.ayarlari_oku().get("luca_isci_sayisi", "")).strip() == "0":
+            return None, "paralel Luca oturumu Ayarlar'da kapalı"
+        s = self.serit
+        if s is not None and not s.thread.is_alive():
+            s = self.serit = None
+        if s is not None and time.monotonic() < s.ceza:
+            return None, s.ceza_neden
+        if s is None or s.ctx is None:              # yeni oturum gerekecek
+            if LUCA_OTO["dur"]:
+                return None, f"otomatik Luca girişi durduruldu ({LUCA_OTO['dur']})"
+            if not luca_oto_mumkun():
+                return None, "kayıtlı Luca giriş bilgisi ya da Authenticator anahtarı yok"
+            if havuz_isci_sayisi() >= SERIT_HAVUZ_SINIRI:
+                return None, f"{SERIT_HAVUZ_SINIRI} paralel Luca oturumu zaten açık"
+        if s is None:
+            s = self.serit = self._serit_kur()
+        return s, ""
+
+    @contextlib.contextmanager
+    def _gib_sirasi(self, sid):
+        """Aynı firmada Luca üzerinden GİB'e giden iş (GİB'den Getir, belge XML'i, e-SMM, UTTS) aynı anda tek oturumdan yapılır; öbürü
+        bekler ve sonra ortak getirme önbelleğini kullanır. Tek oturumda (sırayla koşuda) beklemesizdir. İptalde luca.Iptal."""
+        with _GIB_KILIT_KILIDI:
+            kilit = _GIB_KILITLERI.setdefault(str(sid), threading.RLock())
+        bas, yazildi = time.monotonic(), False
+        while not kilit.acquire(timeout=0.5):
+            if self._iptal_mi():
+                raise luca.Iptal("İptal edildi.")
+            if not yazildi:
+                yazildi = True
+                self._log("  Bu firmanın öbür Luca oturumundaki GİB işi bekleniyor…")
+            self._luca_canli()
+        self._gib_bekleme = self.__dict__.get("_gib_bekleme", 0.0) + time.monotonic() - bas
+        try:
+            yield
+        finally:
+            kilit.release()
+
     def _luca_kontrol(self):
         """Luca oturumu açık mı: uygulama penceresi var ve salt okunur dönem sorgusu cevap veriyor (oturumu da canlı tutar)."""
         try:
@@ -683,6 +777,37 @@ class Isci:
             return bool(luca.oturum_var_mi(self.ctx)[0])
         except Exception:
             return False
+
+    def _luca_canli(self, aralik=240):
+        """Uzun koşuda Luca ekranı zaman aşımına düşmesin (21.12.2026): Luca'nın ekran sayacı yalnız frm3'te sayfa açılınca ya da
+        'Yenile' ile sıfırlanır; E-Mükellef sorguları sürerken 30. dakikada ekran parola ister ve firma değiştirilemez. En çok
+        `aralik` saniyede bir Luca'nın kendi oturum yenilemesi çağrılır (tek hafif istek; hata vermez)."""
+        try:
+            if self.ctx is None or time.monotonic() - self.__dict__.get("_luca_canli_t", 0) < aralik:
+                return
+            pg = luca.luca_sayfasi(self.ctx)
+            if pg is not None and pg.frame(name="frm4") is not None and luca.engel_bak(pg) != "parola":
+                luca.engel_kaldir(pg, self._log)    # uyarı penceresi çıkmışsa 'Yenile'
+                luca.oturum_yenile(pg)
+                self._luca_canli_t = time.monotonic()
+        except Exception:
+            pass
+
+    def _luca_kilitli_kapat(self):
+        """Zaman aşımıyla kilitlenmiş (parola isteyen) Luca penceresini kapatır: yeniden girişte paket yeni pencerede açılsın.
+        Kilit ekranına parola YAZILMAZ; kayıtlı bilgiyle normal giriş yolu kullanılır. -> kapatıldı mı."""
+        kapandi = False
+        try:
+            for pg in list(self.ctx.pages) if self.ctx is not None else []:
+                if (not pg.is_closed() and luca.HOST_DESENI.fullmatch(urlparse(pg.url).hostname or "")
+                        and pg.frame(name="frm4") is not None and luca.engel_bak(pg) == "parola"):
+                    pg.close()
+                    kapandi = True
+        except Exception:
+            pass
+        if kapandi:
+            self._log("Luca ekranı zaman aşımıyla kilitlenmişti; pencere kapatıldı, oturum yeniden açılacak.")
+        return kapandi
 
     def _luca_kimlik_denetle(self):
         """İki Luca hesabı karışmasın (15.12.2026): her hesabın Luca menüsündeki müşteri numarası ilk bağlanışta LUCA_KIMLIK'e yazılır;
@@ -870,6 +995,7 @@ class Isci:
         """Açık tarayıcıda Luca oturumu yoksa kayıtlı bilgi + Authenticator ile girer; olmazsa GirisYapilamadi (ana işçi ve havuz ortak)."""
         if self._luca_kontrol():
             return
+        self._luca_kilitli_kapat()
         if luca.portal_sayfasi(self.ctx) is not None and self._luca_paketi_dene():
             return
         if LUCA_OTO["dur"]:
@@ -1478,15 +1604,17 @@ class Isci:
         sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun, "eksik": len(yapilan) < len(araliklar),
                  "yeni": yeni}
         self._log(f"  {ad}: " + (sonuc["not"] or "GİB'den getirilecek aralık yok."))
-        onbellek[k] = (time.time(), sonuc)
+        if yapilan or yeni or kayitli or not sorun:  # hiç başlamamış getirme (ekran/firma hatası) saklanmaz: otomatik tekrar yeniden
+            onbellek[k] = (time.time(), sonuc)       # dener; kısmen yapılmış getirme saklanır (üst üste getirme olmasın) (21.12.2026)
         return sonuc
 
-    def _luca_fatura_yedegi(self, anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, gib_mesaj, sayac):
+    def _luca_fatura_yedegi(self, anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, gib_mesaj, sayac, on_indir=False, getir_yap=True):
         """E-Mükellef'te GİB fatura sorgusu İZNİ olmayan firmada (müşavir sözleşmesi/yetkisi yok) belgeleri Luca Akıllı
         Entegrasyon'daki GİB e-Belge kayıtlarından alır: XML Luca'nın "göster" isteğiyle (salt okunur), PDF (istenirse) XML'in
         görünüm şablonundan üretilir. Belgeler E-Mükellef sonucuyla belge bazında birleştirilir. Luca kullanılamıyorsa ya da
         liste boşsa mevcut (hata) sonuç korunur, nedeni mesaja eklenir. Tüm belgeler alınırsa sonuç "veri" olur; mesaj kaynağı ve
-        sınırını söyler. Listelemeden önce Luca'da 'GİB'den Getir' yapılır (_luca_getir)."""
+        sınırını söyler. Listelemeden önce Luca'da 'GİB'den Getir' yapılır (_luca_getir; getir_yap=False ise yapılmaz).
+        on_indir=True (Luca öncelikli XML, kullanıcı kararı 19.12.2026): yalnız günlük metni değişir; sonucu çağıran kullanmaz."""
         yon, tur = FATURA_SORGULARI[anahtar]
         ad = s["sorgu"]
 
@@ -1513,10 +1641,12 @@ class Isci:
         luca_yon = "alis" if yon == "gelen" else "satis"
         ekran_tur = luca.AE_BELGE_TURLERI[(luca_yon, tur)]
         diger_turler = set(luca.AE_BELGE_TURLERI.values()) - {ekran_tur}
-        self._log(f"  {ad}: E-Mükellef'te GİB sorgu izni yok; belgeler Luca Akıllı Entegrasyon'dan alınıyor…")
+        self._log(f"  {ad}: " + ("XML'ler önce Luca Akıllı Entegrasyon'dan alınıyor…" if on_indir else
+                                  "E-Mükellef'te GİB sorgu izni yok; belgeler Luca Akıllı Entegrasyon'dan alınıyor…"))
         try:
             donem_id = luca.firma_sec(pg, sid, yil, ay, self._log, self._iptal_mi)
-            getir.update(self._luca_getir(pg, sid, donem_id, ekran_tur, ay, yil, ad))
+            if getir_yap:
+                getir.update(self._luca_getir(pg, sid, donem_id, ekran_tur, ay, yil, ad))
             bas, bit = luca_sorgu.ay_araligi(ay, yil)
             liste = luca.akilli_entegrasyon_listesi(self.ctx, pg, sid, luca_yon, bas, bit, self._iptal_mi)
             bu = [b for b in liste if str(b.get("entegrasyon_tur") or "") == ekran_tur]
@@ -1694,6 +1824,102 @@ class Isci:
         return emukellef._fatura_sonucu(ad, s["kapsam"], kolon_tanimi, tutar_kolon, satirlar, sorunlu,
                                         bool(durum["durdu"] or baska or liste_okunamadi or getir["sorun"]), notlar, "Belge yok.")
 
+    # ------------------------------------------------------------ faturalar: XML önce Luca'dan (kullanıcı kararı 19.12.2026)
+    def _fatura_luca_oncelikli(self, f):
+        """Ayar fatura_xml_kaynagi: 'luca' (varsayılan) | 'emukellef'. Luca firması tanımlı değilse eski akış (yalnız E-Mükellef)."""
+        try:
+            kaynak = str((ayar.ayarlari_oku() or {}).get("fatura_xml_kaynagi", "luca")).lower()
+        except Exception:
+            kaynak = "luca"
+        return kaynak == "luca" and bool(str(f.get("luca_sirket_id") or "").strip())
+
+    def _luca_fatura_on_indir(self, anahtar, f, ay, yil, secim, dosyalar):
+        """E-Mükellef'ten önce, belgelerin XML'ini Luca Akıllı Entegrasyon'dan (Luca sunucusunun GİB görüntüleme isteği) aynı fatura
+        klasörüne indirir; E-Mükellef geçişi bunları diskte bulup ("vardı") yalnız eksikleri indirir. PDF bu geçişte üretilmez.
+        "Önce GİB'den yeniden sorgula" kapalıysa Luca'da da GİB'den Getir yapılmaz. Hiçbir hata E-Mükellef akışını bozmaz.
+        Döner: {"kayitlar": [döküm kayıtları], "xml_var": n, "xml_yok": k, "not": str}."""
+        ad = dict(SORGULAR).get(anahtar, anahtar)
+        kayitlar, sayac = [], {}
+        s_bos = {"sorgu": ad, "mesaj": "", "satirlar": [], "kolonlar": [], "kapsam": "", "durum": "hata"}
+        sonuc = {"kayitlar": kayitlar, "xml_var": 0, "xml_yok": 0, "not": "", "satirlar": [], "kolonlar": []}
+        try:
+            hedef = self._luca_hedef(f)
+            with hedef._gib_sirasi(f.get("luca_sirket_id")):
+                r = hedef._luca_fatura_yedegi(anahtar, f, ay, yil, {**secim, "pdf": False}, s_bos, kayitlar, dosyalar,
+                                              "Luca öncelikli", sayac, on_indir=True,
+                                              getir_yap=bool(secim.get("earsiv_gib", True)))
+            sonuc["satirlar"], sonuc["kolonlar"] = list(r.get("satirlar") or []), list(r.get("kolonlar") or [])
+            if not kayitlar:
+                sonuc["not"] = (r.get("mesaj") or "").replace("Luca yedeği kullanılamadı:", "").strip()[:300]
+        except luca.Iptal:
+            raise
+        except Exception as e:
+            sonuc["not"] = f"{type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}"
+            self._log(f"    Luca'dan XML alınamadı ({sonuc['not']}); E-Mükellef'ten indirilecek.")
+        for k in kayitlar:
+            if "XML var" in str(k.get("durum") or ""):
+                sonuc["xml_var"] += 1
+            else:
+                sonuc["xml_yok"] += 1
+        return sonuc
+
+    @staticmethod
+    def _luca_on_birlestir(on, s, kayitlar):
+        """Luca ön indirmesinin döküm kayıtlarından E-Mükellef geçişinde olmayanları (belge no + satıcı VKN) dökümle birleştirir;
+        sonuç mesajına XML kaynağını ekler."""
+        def anahtar(x):
+            return (str(x.get("no") or ""), re.sub(r"\D", "", str(x.get("satici_vkn") or "")))
+        mevcut = {anahtar(x) for x in kayitlar}
+        ek = [x for x in on["kayitlar"] if "XML var" in str(x.get("durum") or "") and anahtar(x) not in mevcut]
+        kayitlar.extend(ek)
+        if on["xml_var"] or on["xml_yok"]:
+            m = f" XML kaynağı Luca (öncelikli): {on['xml_var']} belgenin XML'i Luca'dan alındı/vardı"
+            if on["xml_yok"]:
+                m += f", {on['xml_yok']} belge Luca'dan alınamadı (E-Mükellef listesinde varsa oradan indirildi)"
+            if ek:
+                m += f"; {len(ek)} belge yalnız Luca'da var, döküme eklendi"
+            s["mesaj"] = (s.get("mesaj") or "") + m + "."
+        elif on["not"]:
+            s["mesaj"] = (s.get("mesaj") or "") + f" Luca'dan XML alınamadı ({on['not']}); XML'ler E-Mükellef'ten."
+
+    @staticmethod
+    def _gib_belge_hatasini_luca_ile_kapat(on, s, bilgi):
+        """E-arşiv: GİB toplu sorguda listelenen ama ayrıntısı E-Mükellef'e alınamayan ("Fatura bulunamadı") belgelerin HEPSİNİN
+        XML'i Luca'dan alındıysa ve başka GİB/indirme sorunu yoksa, belgeler Luca satırlarıyla listeye eklenir ve sorgu hata
+        sayılmaz (kullanıcı kararı 21.12.2026). Herhangi bir koşul tutmazsa sonuç değişmez. Döner: kapatıldıysa True."""
+        hatalar = bilgi.get("gib_belge_hatasi") or []
+        if s.get("durum") != "hata" or not hatalar or bilgi.get("diger_gib_sorun"):
+            return False
+        if not all(re.search(r"bulunamad", str(m or ""), re.I) for _, _, m in hatalar):
+            return False                            # yalnız GİB'in "Fatura bulunamadı" ayrıntı hatası kapatılır
+        kolonlar = list(s.get("kolonlar") or [])
+        if not kolonlar or list(on.get("kolonlar") or []) != kolonlar or "Belge no" not in kolonlar or "Satıcı VKN" not in kolonlar:
+            return False
+        i_no, i_vkn, i_xml = kolonlar.index("Belge no"), kolonlar.index("Satıcı VKN"), len(kolonlar) - 1
+
+        def k(vkn, no):
+            return emukellef._vkn_no_anahtari(vkn, no)
+        i_tutar = kolonlar.index("Ödenecek") if "Ödenecek" in kolonlar else None
+        luca_satir = {k(x[i_vkn], x[i_no]): x for x in on.get("satirlar") or [] if len(x) == len(kolonlar) and x[i_xml] == "var"}
+        hatalar = list({k(v, n): (v, n, m) for v, n, m in hatalar}.values())       # aynı belge iki kez hata verdiyse tek
+        if i_tutar is None or any(k(v, n) not in luca_satir for v, n, _ in hatalar):
+            return False
+        if any(not isinstance(luca_satir[k(v, n)][i_tutar], (int, float)) or luca_satir[k(v, n)][i_tutar] <= 0 for v, n, _ in hatalar):
+            return False                            # XML'den tutar okunamadı: kapatılmaz
+        satirlar = list(s.get("satirlar") or [])
+        mevcut = {k(x[i_vkn], x[i_no]) for x in satirlar}
+        ek = [luca_satir[k(v, n)] for v, n, _ in hatalar if k(v, n) not in mevcut]
+        satirlar += ek
+        tutar_indis = [j for j, ad in enumerate(kolonlar) if ad in {emukellef.EARSIV_KOLON[i] for i in emukellef.EARSIV_TUTAR}]
+        toplam = ["TOPLAM"] + [""] * (len(kolonlar) - 1)
+        for j in tutar_indis:
+            toplam[j] = emukellef._topla(x[j] for x in satirlar)
+        s.update(durum="veri", satirlar=satirlar, toplam=toplam)
+        s["mesaj"] = (s.get("mesaj") or "") + (
+            f" GİB'in ayrıntısını vermediği {len(hatalar)} belge (" + ", ".join(n for _, n, _ in hatalar[:5])
+            + f") Luca'dan XML'iyle alındı; {len(ek)} satır Luca'dan listeye eklendi, sorgu tamam sayıldı.")
+        return True
+
     # ------------------------------------------------------------ asıl iş
     def _luca_ae_on_getir(self, pg, sid, anahtar, ay, yil, ad):
         """luca_ae_alis/satis'tan önce Luca'da 'GİB'den Getir' (kullanıcı kararı 11.12.2026: AE listesi yalnız Luca'ya getirilmiş
@@ -1702,14 +1928,19 @@ class Isci:
         yon = "alis" if anahtar == "luca_ae_alis" else "satis"
         donem_id = luca.firma_sec(pg, sid, yil, ay, self._log, self._iptal_mi)
         bitis = time.monotonic() + 1200             # yön başına toplam 20 dk (iki tür × iki aralık)
+        bekleme = self.__dict__.get("_gib_bekleme", 0.0)
         sonuc = {}
         for tur in ("efatura", "earsiv"):
             ekran = luca.AE_BELGE_TURLERI[(yon, tur)]
-            r = self._luca_getir(pg, sid, donem_id, ekran, ay, yil, f"{ad} ({tur})", toplam_sn=1200, bitis=bitis)
-            sonuc[tur] = r
-            if r["sorun"] and not r.get("onbellek") and not self._luca_kontrol():
-                self.__dict__.get("_getir_onbellek", {}).pop((str(sid), yil, ay, ekran), None)     # oturum kaybı sonucu saklanmasın
-                raise LucaOturumYok("Luca oturumu GİB'den Getir sırasında düştü")
+            with self._gib_sirasi(sid):
+                # paralel koşuda aynı getirmeyi fatura sorgusu da kullanacaksa onun süre sınırı (aralık başına 45 dk) geçerlidir
+                ortak = (yon, tur) in self.__dict__.get("_getir_ortak", ())
+                r = self._luca_getir(pg, sid, donem_id, ekran, ay, yil, f"{ad} ({tur})", **({} if ortak else {
+                    "toplam_sn": 1200, "bitis": bitis + self.__dict__.get("_gib_bekleme", 0.0) - bekleme}))    # sıra bekleme süreden düşülmez
+                sonuc[tur] = r
+                if r["sorun"] and not r.get("onbellek") and not self._luca_kontrol():
+                    self.__dict__.get("_getir_onbellek", {}).pop((str(sid), yil, ay, ekran), None)     # oturum kaybı sonucu saklanmasın
+                    raise LucaOturumYok("Luca oturumu GİB'den Getir sırasında düştü")
         sonuc["tam"] = all(sonuc[t]["tam"] and not sonuc[t].get("eksik") for t in ("efatura", "earsiv"))
         return sonuc
 
@@ -1761,8 +1992,17 @@ class Isci:
             return emukellef.calistirilmadi(ad, "İkinci Luca hesabında UTTS sorgusu çalıştırılmaz (GİB'den getirip Luca'ya kaydeder; "
                                                 "bu hesapta şimdilik yalnız okuma).")
         pg = luca.luca_sayfasi(self.ctx)
+        if pg is not None and luca.engel_bak(pg) == "parola":       # ekran kilitli: bir kez kayıtlı bilgiyle yeniden gir
+            try:
+                self._luca_oto_oturum()
+                self._log("Luca: ekran kilitlenmişti, oturum yeniden açıldı.")
+            except (GirisYapilamadi, luca.LucaHatasi) as e:
+                raise LucaOturumYok(f"Luca ekranı zaman aşımıyla kilitlenmiş; yeniden giriş yapılamadı ({str(e).splitlines()[0][:150]})")
+            pg = luca.luca_sayfasi(self.ctx)
         if pg is None or pg.frame(name="frm4") is None:
             raise LucaOturumYok("Luca penceresi açık değil")
+        self._luca_canli_t = time.monotonic()       # bu sorgu frm3'te sayfa açar / oturumu kullanır
+        luca.oturum_yenile(pg)
         ae = anahtar in ("luca_ae_alis", "luca_ae_satis")
         esmm = anahtar in luca_sorgu.ESMM_SORGULARI
         getir_acik = (secim or {}).get("ae_getir", True) is not False and not self.salt_okuma
@@ -1770,10 +2010,11 @@ class Isci:
         try:
             if ae and getir_acik:
                 getir = self._luca_ae_on_getir(pg, sid, anahtar, ay, yil, ad)
-            elif esmm and getir_acik:
-                getir = self._luca_esmm_on_getir(pg, sid, anahtar, ay, yil, ad)
-            s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi,
-                                           onbellek=self._luca_onbellek, yaz=getir_acik)
+            with self._gib_sirasi(sid) if esmm or anahtar == "luca_utts" else contextlib.nullcontext():
+                if esmm and getir_acik:
+                    getir = self._luca_esmm_on_getir(pg, sid, anahtar, ay, yil, ad)
+                s, dosya = luca_sorgu.calistir(anahtar, self.ctx, pg, sid, ay, yil, self._log, self._iptal_mi,
+                                               onbellek=self._luca_onbellek, yaz=getir_acik)
             if ae:
                 s = self._ae_getir_isaretle(s, getir)
             elif esmm:
@@ -1781,7 +2022,7 @@ class Isci:
         except luca.Iptal:
             raise
         except luca.LucaHatasi as e:
-            if not self._luca_kontrol():            # hata oturum kaybından mı: ayrıca doğrulanır
+            if isinstance(e, luca.LucaKilitli) or not self._luca_kontrol():     # hata oturum kaybından / ekran kilidinden mi
                 raise LucaOturumYok(str(e))
             raise
         if dosya:
@@ -1908,6 +2149,11 @@ class Isci:
         if anahtar in FATURA_SORGULARI:
             yon, tur = FATURA_SORGULARI[anahtar]
             kayitlar = []
+            on = None
+            if self._fatura_luca_oncelikli(f) and not iptal():
+                on = self._luca_fatura_on_indir(anahtar, f, ay, yil, secim, dosyalar)
+                if iptal():
+                    raise luca.Iptal("İptal edildi.")
             isle = self._fatura_isleyici(f, ay, yil, yon, tur, secim, kayitlar, dosyalar)
             bilgi = {}
             if tur == "earsiv":
@@ -1918,8 +2164,14 @@ class Isci:
                                        bilgi=bilgi)
             if s["durum"] == "hata" and bilgi.get("gib_yetki_yok") and not iptal():
                 # GİB bu mükellef için müşavire sorgu izni vermiyor (kalıcı): belgeler Luca Akıllı Entegrasyon'dan alınır
-                s = self._luca_hedef(f)._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"],
-                                                            isle.sayac)
+                l_hedef = self._luca_hedef(f)
+                with l_hedef._gib_sirasi(f.get("luca_sirket_id")):
+                    s = l_hedef._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"], isle.sayac)
+            if on is not None:
+                self._luca_on_birlestir(on, s, kayitlar)
+                if tur == "earsiv":
+                    self._gib_belge_hatasini_luca_ile_kapat(on, s, bilgi)
+                dosyalar[:] = list(dict.fromkeys(dosyalar))     # iki geçişte aynı dosya iki kez eklenmesin
             if dokum_kayitlari is not None:
                 onceki = dokum_kayitlari.get(anahtar) or []
                 if s["durum"] != "hata" or len(kayitlar) >= len(onceki):
@@ -2449,14 +2701,19 @@ class Isci:
         for i in hedef:                             # arayüzde çalışacak kutular "bekliyor" olur
             bildir(i, "bekliyor")
 
-        def calistir(i):
-            """i. sorguyu bir kez çalıştırır; sonuç sonuclar[i]'ye yazılır. Oturum düşerse durdurma nedeni döner."""
+        def calistir(i, isci=self, dosyalar=dosyalar):
+            """i. sorguyu bir kez çalıştırır; sonuç sonuclar[i]'ye yazılır. İptalde durdurma nedeni döner. isci: self (ana işçi) ya da
+            Luca şeridi (yalnız Luca sorguları, şeridin iş parçacığında, kendi dosya listesiyle; oturumu düşerse SERIT_DUSTU döner)."""
             anahtar, ad = secilen[i]
             deneme[i] += 1
             bildir(i, "calisiyor")
-            self._log(("" if anahtar in LUCA_SORGULARI or anahtar in MIHSAP_SORGULARI else "E-Mükellef: ") + f"{ad} …" + (f" (deneme {deneme[i]})" if deneme[i] > 1 else ""))
+            for o in (self, self.yan) if isci is self else (isci,):    # uzun koşuda Luca ekranı kilitlenmesin (ana + ikinci hesap)
+                if o is not None:
+                    o._luca_canli()
+            isci._log(("" if anahtar in LUCA_SORGULARI or anahtar in MIHSAP_SORGULARI else "E-Mükellef: ") + f"{ad} …" + (f" (deneme {deneme[i]})" if deneme[i] > 1 else ""))
             try:
-                s = self._sorgu_calistir(anahtar, f, ay, yil, secim, dosyalar, dokum_kayitlari)
+                s = (self._sorgu_calistir(anahtar, f, ay, yil, secim, dosyalar, dokum_kayitlari) if isci is self else
+                     isci._luca_sorgu(anahtar, f, ay, yil, dosyalar, secim))
                 if anahtar in GIB_GUNCELLENEN and not secim.get("earsiv_gib") and s["durum"] != "calistirilmadi":
                     s["mesaj"] = "GİB'den yeniden sorgulanmadı (E-Mükellef'te kayıtlı liste; yeni belgeler eksik olabilir). " + s["mesaj"]
             except emukellef.OturumYok as e:
@@ -2472,6 +2729,11 @@ class Isci:
                 dusen.append(engel["emukellef"])
                 return None
             except LucaOturumYok as e:
+                if isci is not self:                # paralel oturum: ana Luca oturumu etkilenmez, sorgu orada yeniden çalışır
+                    isci._log(f"Luca şeridinin oturumu düştü ({str(e).splitlines()[0][:150]}); Luca sorguları ana oturumda sürecek.")
+                    deneme[i] -= 1
+                    bildir(i, "bekliyor")
+                    return SERIT_DUSTU
                 self._log(f"HATA: Luca oturumu düştü ({str(e).splitlines()[0][:150]}).")
                 deneme[i] -= 1
                 if sonuclar[i] is None or sonuclar[i]["durum"] == "calistirilmadi":
@@ -2519,23 +2781,84 @@ class Isci:
             if md_engel:                            # Mihsap Desktop elle işlem istiyor: okunanlar sonuçta, bu hizmet durur
                 engel["mihsap_md"] = md_engel[:150]
                 dusen.append(engel["mihsap_md"])
+            onceki = sonuclar[i]
+            if (onceki and deneme[i] > 1 and s["durum"] == "hata" and onceki.get("durum") == "hata"
+                    and len(onceki.get("satirlar") or []) > len(s.get("satirlar") or [])):
+                # Tekrar denemesi daha AZ satırla hata verdi (ör. zaman aşımı): önceki denemenin satırları kaybolmasın (21.12.2026)
+                isci._log(f"  {ad}: son deneme daha eksik sonuç verdi ({s['mesaj'][:150]}); önceki denemenin sonucu korunuyor.")
+                onceki["mesaj"] = onceki["mesaj"].split(" [son deneme: ")[0] + f" [son deneme: {s['mesaj'][:200]}]"
+                s = onceki
             sonuclar[i] = s
             bildir(i, s["durum"])
             ozet = cikti.DURUM_ADI.get(s["durum"], s["durum"]).upper() if s["durum"] in ("veri", "hata") else cikti.DURUM_ADI.get(s["durum"], s["durum"])
             tutar = f" — toplam {s['toplam']:,.2f}" if isinstance(s["toplam"], (int, float)) else ""
-            self._log(f"  {ad} ({s['kapsam']}): {ozet}{tutar}. {s['mesaj']}")
+            isci._log(f"  {ad} ({s['kapsam']}): {ozet}{tutar}. {s['mesaj']}")
             return None
 
-        for i in hedef:
-            if durdu or self._iptal_mi():
-                durdu = durdu or "İptal edildi"
-            neden = durdu or engel[hizmet(secilen[i][0])]
-            if neden:
-                if sonuclar[i] is None:
-                    sonuclar[i] = emukellef.calistirilmadi(secilen[i][1], neden)
-                bildir(i, sonuclar[i]["durum"])
-                continue
-            durdu = calistir(i)
+        def yurut(indisler, ilk, isci=self, dosyalar=dosyalar, durdu=None):
+            """Sorguları verilen sırayla bir işçide çalıştırır (ilk: ilk tur; çalışmayanlar 'çalıştırılmadı' yazılır). -> (durdu, kalan)"""
+            for n, i in enumerate(indisler):
+                if durdu or isci._iptal_mi():
+                    durdu = durdu or "İptal edildi"
+                neden = durdu or engel[hizmet(secilen[i][0])]      # tekrar turunda oturumu düşen hizmet yeniden denenmez
+                if neden:
+                    if ilk:
+                        if sonuclar[i] is None:
+                            sonuclar[i] = emukellef.calistirilmadi(secilen[i][1], neden)
+                        bildir(i, sonuclar[i]["durum"])
+                    continue
+                r = calistir(i, isci, dosyalar)
+                if r is SERIT_DUSTU:
+                    return None, indisler[n:]
+                durdu = r
+            return durdu, []
+
+        serit_kapali = False                        # bu koşuda şerit bir kez kullanılamadıysa yeniden denenmez
+
+        def tur_calistir(indisler, ilk):
+            """Bir tur: Luca sorguları şeritte, diğerleri burada aynı anda; şerit yoksa hepsi burada sırayla. -> durdu"""
+            nonlocal serit_kapali
+            luca_i = [i for i in indisler if hizmet(secilen[i][0]) == "luca"]
+            diger = [i for i in indisler if i not in luca_i]
+            serit = None
+            if (luca_i and not engel["luca"] and not serit_kapali and not self._iptal_mi()
+                    and any(not engel[hizmet(secilen[i][0])] for i in diger)):
+                try:
+                    serit, neden = self._serit_al(f)
+                except Exception as e:
+                    neden = type(e).__name__
+                if serit is None:
+                    serit_kapali = True
+                    if neden:
+                        self._log(f"Luca sorguları paralel çalıştırılmıyor ({neden}); koşu sırayla yürüyor.")
+            if serit is None:
+                return yurut(indisler, ilk)[0]
+            serit_dosyalari = []                    # şeridin kendi listesi: ana işçi 'dosyalar'ı koşu sırasında yeniden kurabiliyor
+            ortak = {({"gelen": "alis", "giden": "satis"}[y], t) for y, t in (FATURA_SORGULARI[secilen[i][0]] for i in diger
+                     if secilen[i][0] in FATURA_SORGULARI)} if secim.get("earsiv_gib", True) and self._fatura_luca_oncelikli(f) else set()
+
+            def serit_islevi(isci):
+                isci._luca_onbellek, isci._getir_ortak = self._luca_onbellek, ortak
+                isci.salt_okuma = self.salt_okuma         # salt okunur koşuda şerit de Luca'ya yazmaz
+                is_.durdu, is_.kalan = yurut(luca_i, ilk, isci, serit_dosyalari)
+            is_ = SeritIsi(serit_islevi, luca_i)
+            serit.gonder("kosu", is_=is_)
+            try:
+                durdu = yurut(diger, ilk)[0]
+            finally:                                # şerit çalışırken koşudan çıkılmaz (sonraki firmaya taşmasın)
+                bende = is_.al("ana")
+                while not bende and not is_.bitti.wait(0.5):
+                    self._iptal_mi()                # canlı önizleme eşitlemesi
+                    self._luca_canli()
+            dosyalar.extend(serit_dosyalari)
+            if is_.hata or (is_.kalan and not bende):
+                serit_kapali = True
+            if bende and not (durdu or self._iptal_mi()):
+                self._log(f"Luca sorguları ana oturumda sırayla çalışıyor (paralel oturum {'açılamadı: ' + is_.hata if is_.hata else 'henüz hazır değil'}).")
+            durdu = durdu or is_.durdu
+            return yurut(is_.kalan, ilk, durdu=durdu)[0] if is_.kalan else durdu
+
+        durdu = tur_calistir(hedef, True)
 
         # Hata veren sorguları otomatik tekrar dene (en fazla 2 tur: 10 sn, 30 sn sonra)
         kalici_i = [i for i in hedef if sonuclar[i] and sonuclar[i]["durum"] == "hata"
@@ -2552,15 +2875,7 @@ class Isci:
                 if self._iptal_mi():
                     break
                 time.sleep(1)
-            for i in hatali_i:
-                if self._iptal_mi():
-                    durdu = "İptal edildi"
-                    break
-                if engel[hizmet(secilen[i][0])]:    # bu turda oturumu düşen hizmet yeniden denenmez
-                    continue
-                durdu = calistir(i)
-                if durdu:
-                    break
+            durdu = tur_calistir(hatali_i, False)
         for i in hedef:
             s = sonuclar[i]
             if s and deneme[i] > 1:
@@ -2681,3 +2996,117 @@ class LucaYanOturum(Isci):
     def _g_luca_oto_giris(self):
         raise GirisYapilamadi("ikinci Luca hesabında otomatik giriş yok")
 
+
+class LucaSerit(Isci):
+    """Paralel koşunun Luca şeridi (22.12.2026): kendi iş parçacığı + kendi sync_playwright'ı + kendi Chrome profili ve Luca oturumu olan
+    işçi. YALNIZ koşunun Luca sorgularını (SeritIsi) çalıştırır; komut.py'nin yazma işleri buraya gelmez (onlar luca_havuz.py'de).
+    Ana Luca hesabına kayıtlı bilgiyle kendisi girer (havuzla aynı yol: GIRIS_KILIDI, Authenticator adımı). Oturum ana oturumla aynı
+    Luca hesabında değilse kullanılmaz. İptal işareti ve GİB'den Getir önbelleği ana işçiyle ortaktır."""
+
+    def __init__(self, ana):
+        self.onizleme_adi = "Luca şeridi"
+        super().__init__(ana.olaylar, profil=PROFIL.parent / "chrome-profil-luca-kosu", baslat=False)
+        self.ana = ana
+        self.iptal_istendi = ana.iptal_istendi
+        self._getir_onbellek = ana.__dict__.setdefault("_getir_onbellek", {})
+        self.ceza, self.ceza_neden = 0.0, ""        # time.monotonic(): bu ana kadar kullanılmaz
+        self.son_is = time.monotonic()
+        self.thread = threading.Thread(target=self._calis, name="luca-serit", daemon=True)
+        self.thread.start()
+
+    def _olay(self, tur, veri=None):
+        """Yalnız günlük: ana işçinin durum/giriş olayları karışmaz (sorgu durumlarını koşu, ana işçinin adıyla bildirir)."""
+        if tur == "log":
+            self._onizleme_not(veri)
+        if tur in ("log", "ayrinti"):
+            self.olaylar.put((tur, f"[Luca şeridi] {veri}"))
+
+    def _yan_al(self):
+        return self
+
+    def _luca_hedef(self, f):
+        return self
+
+    def _calis(self):
+        try:
+            with sync_playwright() as p:
+                self.p = p
+                try:
+                    son_canli = time.monotonic()
+                    while True:
+                        try:
+                            _, gorev, kw = self.gorevler.get(timeout=30)
+                        except queue.Empty:
+                            if time.monotonic() - son_canli >= 240 or havuz_isci_sayisi() >= SERIT_HAVUZ_SINIRI:
+                                son_canli = time.monotonic()
+                                self._bosta()
+                            continue
+                        if gorev == "kapat":
+                            break
+                        if gorev == "onizle":
+                            self._onizleme_esitle()
+                        elif gorev == "kosu":
+                            self._kosu(**kw)
+                            self.son_is = time.monotonic()
+                finally:
+                    self._tarayici_kapat()
+        except Exception as e:                      # alınmamış işi ana işçi kendisi yapar (SeritIsi.al)
+            self._olay("ayrinti", f"durdu: {type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}")
+
+    def _bosta(self):
+        if self.ctx is None:
+            return
+        if time.monotonic() - self.son_is > SERIT_BOSTA_KAPAN or havuz_isci_sayisi() >= SERIT_HAVUZ_SINIRI:
+            self._tarayici_kapat()                  # uzun süre boşta ya da havuz doldu: fazladan oturum tutulmaz
+            return
+        try:
+            self._luca_kontrol()                    # salt okunur dönem sorgusu: oturumu da canlı tutar
+            self._ekran_disi_denetle()
+        except Exception:
+            pass
+
+    def _cezala(self, neden):
+        self.ceza, self.ceza_neden = time.monotonic() + SERIT_CEZA, neden
+
+    def _oturum_sagla(self):
+        """Tarayıcı + Luca girişi + hesap doğrulaması; olmazsa istisna (şerit kullanılmaz)."""
+        if not self._acik_mi():
+            self._tarayici_kapat()
+            self._tarayici_baslat(False, ekran_disi=True)
+        self._luca_oto_oturum()
+        try:
+            ana_no = json.loads(LUCA_KIMLIK.read_text(encoding="utf-8")).get("ana")
+        except (OSError, ValueError, AttributeError):
+            ana_no = None
+        if not ana_no or luca._musteri_id(luca.luca_sayfasi(self.ctx)) != ana_no:
+            raise GirisYapilamadi("paralel oturumun Luca hesabı ana oturumla aynı doğrulanamadı")
+
+    def _kosu(self, is_):
+        if is_.sahip is not None or self._iptal_mi():
+            return
+        try:
+            self._oturum_sagla()
+        except Iptal:
+            return
+        except Exception as e:
+            m = str(e).splitlines()[0][:200] if str(e) else ""
+            if not isinstance(e, GirisYapilamadi):
+                m = f"{type(e).__name__}: " + luca._ayikla(m, tuple(x for x in luca_kasasi.oku() if x))
+            self._cezala(m)                         # önce neden, sonra çıkış: ana işçi işi alırken nedeni görür
+            is_.hata = m
+            self._tarayici_kapat()
+            return
+        if self._iptal_mi() or not is_.al("serit"):
+            return                                  # ana işçi işi üstlendi; oturum sonraki koşu için açık kalır
+        onizleme.DEPO.mesgul_yaz(self.onizleme_adi, True)
+        try:
+            is_.islev(self)
+        except Exception:                           # sorgu hataları calistir'da sonuca yazılır; buraya düşen program hatasıdır
+            self._olay("ayrinti", traceback.format_exc())
+        finally:
+            onizleme.DEPO.mesgul_yaz(self.onizleme_adi, False)
+            if is_.kalan:
+                self._cezala("paralel Luca oturumu az önce düştü")
+            is_.bitti.set()
+        if is_.kalan:
+            self._tarayici_kapat()

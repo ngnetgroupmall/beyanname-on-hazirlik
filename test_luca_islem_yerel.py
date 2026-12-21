@@ -112,3 +112,50 @@ def test_yerel_ag_izni_yalniz_luca_kokenine():
     assert luca.yerel_ag_izni(ctx, "kotu.com") == "luca dışı"
     assert ctx.izinler == [(("local-network-access",), "https://auygs.luca.com.tr"), (("local-network-access",), "https://auygs13.luca.com.tr")]
     assert luca.yerel_ag_izni(SahteCtx("bilinmeyen izin")).startswith("HATA")
+
+
+# ---- gib530: yalnız e-Arşiv faturası görüntüle/indir (kullanıcı kararı 21.12.2026)
+def kur530(yazma=False):
+    ctx = SahteCtx()
+    b = SimpleNamespace(ctx=ctx, yazma=yazma, robot=False, gib530=True, engellenen=[], yazma_istekleri=0)
+    luca_islem._ag_korumasi(b, Path(tempfile.mkdtemp()) / "ag.jsonl")
+    return ctx, b
+
+
+U530 = "http://localhost:15822/Luca/jqRequest.do?ettn=x&belgeNumarasi=GIB1&_u="
+GOVDE = b"userid=kullanici&sifre=gizli"
+
+
+def test_gib530_view_download_gecer_sayilmaz():
+    ctx, b = kur530()
+    assert gonder(ctx, U530 + "ea530:view", "POST", GOVDE) == "gecti"
+    assert gonder(ctx, U530 + "ea530:download", "POST", GOVDE) == "gecti"
+    assert b.yazma_istekleri == 0 and not b.engellenen
+
+
+def test_gib530_diger_istekler_kesilir():
+    ctx, b = kur530()
+    assert gonder(ctx, U530 + "ea530:list530", "POST", GOVDE) == "kesildi"
+    assert gonder(ctx, U530 + "ea530:view&_u=ea530:list530", "POST", GOVDE) == "kesildi"   # tekrarlı _u
+    assert gonder(ctx, "http://localhost:15822/Luca/jqRequest.do?_u=", "POST", GOVDE) == "kesildi"
+    assert gonder(ctx, U530 + "ea530:view", "POST", GOVDE + b"&_u=ea530:list530") == "kesildi"  # gövdede _u
+    assert gonder(ctx, U530 + "ea530:view", "POST", b"") == "kesildi"
+    assert gonder(ctx, U530 + "ea530:view", "GET") == "kesildi"
+    assert gonder(ctx, "http://localhost:15822/sgk/gonder?_u=ea530:view", "POST", GOVDE) == "kesildi"
+    assert gonder(ctx, "http://localhost:8080/Luca/jqRequest.do?_u=ea530:view", "POST", GOVDE) == "kesildi"
+    assert gonder(ctx, "http://127.0.0.1:15822/Luca/jqRequest.do?_u=ea530:view", "POST", GOVDE) == "kesildi"
+    assert len(b.engellenen) == 9
+
+
+def test_gib530_bayragi_yoksa_kesilir():
+    ctx, b, _ = kur(False)
+    assert gonder(ctx, U530 + "ea530:view", "POST", GOVDE) == "kesildi"
+
+
+def test_gib530_izni_yalniz_okuma_js_ekran():
+    assert luca_islem.gib530_izni({"robot": "gib530", "islem": "js"})
+    assert luca_islem.gib530_izni({"robot": "gib530", "islem": "ekran"})
+    assert not luca_islem.gib530_izni({"robot": "gib530", "islem": "js", "yazma": True})
+    assert not luca_islem.gib530_izni({"robot": "gib530", "islem": "betik"})
+    assert not luca_islem.gib530_izni({"robot": "sgk", "islem": "js"})
+    assert not luca_islem.robot_izni({"robot": "gib530", "islem": "js", "yazma": True})
