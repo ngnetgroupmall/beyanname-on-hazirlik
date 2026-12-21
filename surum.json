@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.22.1",
+  "surum": "2026.12.22.2",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "37b6a84280b13db0ba1382d5839e0e3c52500960ffcd43d75d492a6f5f7b4143",
@@ -15,7 +15,7 @@
     "guncelle.py": "8ec76016adde6a14d38bad04174fa517218cbe56ccccd820954c33e64b7487dd",
     "ikon_veri.py": "1a7ab3d0e104006eca6a14e8a400c3d8630492d4dd3c234338ea51a5901e09d8",
     "kasa_linux.py": "bb63e620bf4927ffd285b2f2f632412d77c3f7453fe646125f76b9ce07a051e8",
-    "kdv_kar.py": "99589833c2d08067d4fd9df6d654b53ad2bcf0f36c12ccc3354048220fdc594a",
+    "kdv_kar.py": "809ebd31738a42a5eacdc185e431489b2342d6af0461d01cae6f54c2b6c379fd",
     "kisayol.py": "e2c3d49c754756467794e5b44f73535eeef4f51dd50599fc00371ea53b7b2c94",
     "komut.py": "e8f2f79002e5c5f3a3f8ae12da87a3057b0ea0667ee7b1631244d91367e6a776",
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",

@@ -17,15 +17,16 @@ KDV (yalnız KDV1; muhasebe kayıtlarına göre TAHMİN):
   392, iade / tecil-terkin işlemleri hesaba katılmaz.
 
 Kâr/zarar: firma raporundaki algoritma (scripts/stok_gecici.py; kullanıcı kararı 19.11.2026) buraya taşınmıştır:
-  Senaryo 1: son maliyet fişinden (62x borç) sonraki satışlara, son maliyet dönemindeki SMM / net satış oranı uygulanır (maliyet
-             atılmış gibi) -> tahmini kâr, tahmini vergi, kalan stok.
-  Senaryo 2: maliyet atılmadan 6'lı ve 7'li hesaplar; kâr çıkıyorsa stoktan düşülür -> stok yetiyor mu.
+  Senaryo 1 (kullanıcı kararı 21.12.2026): son maliyet fişinden (62x borç) sonraki satışlara, önceki dönemlerin ORTALAMA maliyet
+             oranı (toplam SMM / maliyeti atılmış toplam net satış) uygulanır (maliyet atılmış gibi) -> tahmini kâr, kalan stok,
+             tablonun en altında kırmızı ÖDENECEK VERGİ.
+  Senaryo 2 (kullanıcı kararı 21.12.2026): kayıtlı stokun TAMAMI satış maliyetine atılır (stok sıfır) -> kalan kâr + KKEG = matrah
+             -> kırmızı ÖDENECEK VERGİ; altında verginin hiç çıkmaması için gereken KDV HARİÇ stok / gider alışı
+             (matrah − 193 / vergi oranı; alınan malın maliyete atılacağı varsayılır).
   Stok = 150, 151, 152, 153, 157 (+158 net) + ithalat olduğu KAYITLA doğrulanan 159 alt hesapları (ithal KDV'li gümrük fişi ya da
          beyanname tescil no). Diğer 159 stok sayılmaz.
-  Stok yetmiyorsa (kullanıcı isteği 20.11.2026): Senaryo 2'deki kârdan kayıtlı stokun TAMAMI satış maliyeti olarak düşülür
-             (elde başka maliyet yok) -> kalan kâr + KKEG = matrah -> vergi. Raporun en üstünde kırmızı bantta gösterilir.
-             Aynı bölümde: verginin hiç çıkmaması için ne kadar KDV HARİÇ gider / mal faturası gerektiği de yazılır
-             (matrah − 193 / vergi oranı; mal faturasının maliyete atılacağı varsayılır).
+  Stok yetmiyorsa (maliyet atılmadan kâr > stok; kullanıcı isteği 20.11.2026): Senaryo 2'nin ödenecek vergisi ve gereken alış
+             tutarı ayrıca raporun en üstünde kırmızı bantta gösterilir.
   Peşin ödenen vergiler (kullanıcı isteği 20.11.2026): 193'ün (ödenen geçici vergi, kesintiler) net borç bakiyesi hesaplanan vergiden
              düşülür -> ödenecek vergi. Açılıştan gelen ya da dönem içinde alacak çalışan 193 için uyarı verilir.
   Farklar: dönem kapanış hesapları (690/691/692) hareket görmüşse kâr hesabına katılmaz (uyarı verilir); vergi oranı %25 varsayılır.
@@ -384,6 +385,8 @@ def kar_zarar(sat, yil, ay, oran_v=VERGI_ORANI):
     ns_maliyetsiz = ns_ytd - ns_maliyetli
     oran_son = donemler[-1][3] if donemler and donemler[-1][3] else None
     oran_kum = (smm_kayitli / ns_maliyetli) if ns_maliyetli else None
+    # Senaryo 1 oranı: önceki dönemlerin ortalaması (kullanıcı kararı 21.12.2026); hesaplanamıyorsa en son dönemin oranı
+    oran_s1, oran_s1_ad = (oran_kum, "ortalama oran") if oran_kum is not None else (oran_son, "son dönem oranı")
 
     kapanis = top(lambda s: s.ana in KAPANIS)
     kapanis_var = any(s.ana in KAPANIS for s in sat)
@@ -413,35 +416,33 @@ def kar_zarar(sat, yil, ay, oran_v=VERGI_ORANI):
     if pesin_net < 0:
         uyari.append(f"193 alacak bakiyesi veriyor ({tl(pesin_net)} TL); peşin ödenen vergi 0 alındı, hesabı kontrol edin.")
     s1 = None
-    if oran_son is not None:
-        smm_tah = (ns_maliyetsiz * oran_son).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+    if oran_s1 is not None:
+        smm_tah = (ns_maliyetsiz * oran_s1).quantize(D("0.01"), rounding=ROUND_HALF_UP)
         kar1 = kar_mevcut - smm_tah
         matrah1 = max(kar1 + kkeg, S0)
-        s1 = {"oran": oran_son, "smm": smm_tah, "kar": kar1, "matrah": matrah1,
+        s1 = {"oran": oran_s1, "oran_ad": oran_s1_ad, "smm": smm_tah, "kar": kar1, "matrah": matrah1,
               "vergi": (matrah1 * oran_v).quantize(D("0.01"), rounding=ROUND_HALF_UP), "kalan": stok - smm_tah}
         if s1["kalan"] < 0:
             uyari.append(f"STOK YETERSİZ (Senaryo 1): tahmini satış maliyeti {tl(smm_tah)} TL, kayıtlı stok {tl(stok)} TL; {tl(-s1['kalan'])} TL "
                          "eksik. Alış faturası / ithalat kaydı eksik olabilir ya da stok hesabı düzeltilmelidir.")
     else:
-        uyari.append("Yıl içinde maliyet fişi (62x) yok; Senaryo 1 için maliyet oranı hesaplanamadı. Kâr, maliyet atılmadan (Senaryo 2) gösterilir.")
+        uyari.append("Yıl içinde maliyet fişi (62x) yok; Senaryo 1 için maliyet oranı hesaplanamadı. Özetteki kâr ve vergi maliyet atılmadan "
+                     "gösterilir; stokun tamamı maliyete atılırsa çıkacak sonuç Senaryo 2 tablosundadır.")
     # Senaryo 2'de de vergi: 689'a (ve 681'e) atılan kanunen kabul edilmeyen giderler kâra eklenir (kullanıcı isteği 20.11.2026)
     matrah2 = max(kar_mevcut + kkeg, S0)
     vergi2 = (matrah2 * oran_v).quantize(D("0.01"), rounding=ROUND_HALF_UP)
     kalan2 = stok - kar_mevcut if kar_mevcut > 0 else stok
+    # Senaryo 2 (kullanıcı kararı 21.12.2026): kayıtlı stokun tamamı satış maliyetine atılır (stok sıfır) -> kalan kâr üzerinden vergi
+    maliyet = max(stok, S0)
+    kar3 = kar_mevcut - maliyet
+    matrah3 = max(kar3 + kkeg, S0)
+    vergi3 = (matrah3 * oran_v).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+    # verginin hiç çıkmaması için gereken KDV hariç stok / gider alışı: matrah, peşin ödenen verginin karşıladığı matraha inmeli
+    gereken = max(matrah3 - ((pesin / oran_v) if oran_v else S0), S0).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+    tum_stok = {"maliyet": maliyet, "kar": kar3, "matrah": matrah3, "vergi": vergi3, "gereken": gereken}
     if kar_mevcut > 0 and kalan2 < 0:
-        uyari.append(f"STOK YETERSİZ (Senaryo 2): maliyet atılmadan kâr {tl(kar_mevcut)} TL; bu kârı karşılayacak stok yok (stok {tl(stok)} TL, "
-                     f"{tl(-kalan2)} TL eksik).")
-    # Stok yetmiyorsa: maliyet olarak en fazla kayıtlı stokun tamamı yazılabilir -> Senaryo 2 kârından tüm stok düşülür
-    yetersiz = bool(s1 and s1["kalan"] < 0) or bool(kar_mevcut > 0 and kalan2 < 0)
-    tum_stok = None
-    if yetersiz:
-        maliyet = max(stok, S0)
-        kar3 = kar_mevcut - maliyet
-        matrah3 = max(kar3 + kkeg, S0)
-        vergi3 = (matrah3 * oran_v).quantize(D("0.01"), rounding=ROUND_HALF_UP)
-        # verginin hiç çıkmaması için gereken KDV hariç gider / mal faturası: matrah, peşin ödenen verginin karşıladığı matraha inmeli
-        gereken = max(matrah3 - (pesin / oran_v), S0).quantize(D("0.01"), rounding=ROUND_HALF_UP)
-        tum_stok = {"maliyet": maliyet, "kar": kar3, "matrah": matrah3, "vergi": vergi3, "gereken": gereken}
+        uyari.append(f"STOK YETERSİZ (Senaryo 2): maliyet atılmadan kâr {tl(kar_mevcut)} TL; stokun tamamı ({tl(maliyet)} TL) maliyete atılsa "
+                     f"bile {tl(kar3)} TL kâr kalıyor.")
     if any(u.startswith("STOK YETERSİZ") for u in uyari) and s159 > 0:
         uyari.append(f"Not: 159 Verilen Sipariş Avansları hesabında ithalat dışı {tl(s159)} TL var (stok sayılmadı). Mallar teslim alındıysa "
                      f"153'e aktarılmalıdır; aktarılırsa stok {tl(stok + s159)} TL olur.")
@@ -524,67 +525,63 @@ def rapor_kur(firma, ay, yil, donem_bas, mizan_ay, mizan_yil, kebir_satirlari, n
                     ["ÖDENECEK VERGİ" if net > 0 else ("Ödenecek vergi yok — peşin ödenen vergi fazlası" if net < 0 else "Ödenecek vergi yok"),
                      tl(abs(net))]], net
 
+        ts = z["tum_stok"]
         vergi = s1["vergi"] if s1 else z["vergi2"]
         if vergi > 0 or pesin > 0:                  # zararda da 689 matrah çıkarabilir (kâr + KKEG > 0)
             net = vergi - pesin
-            sen = "Senaryo 1" if s1 else "Senaryo 2"
+            sen = "Senaryo 1" if s1 else "maliyet atılmadan"
             ozet.insert(len(ozet) - 1, (f"Ödenecek vergi — {sen} (%25; 689 dahil, 193 düşülmüş)" if net > 0
                                         else f"Ödenecek vergi yok — {sen}" + (" (193 fazlası)" if net < 0 else ""),
                                         tl(abs(net)) + " TL", "kalin"))
         stok_et = "Stok (153 + ithalat 159)" if z["stok_ith"] else "Kayıtlı stok (159 hariç)"
-        ts = z["tum_stok"]
-        if ts:
-            vs, net3 = vergi_satirlari(ts["vergi"])
+        vs2, net3 = vergi_satirlari(ts["vergi"])
+        if z["yetersiz2"]:                          # stok kârı karşılamıyorsa: en üstte kırmızı bant (Senaryo 2'nin sonucu)
             bant = ("STOK YETERSİZ ! Kayıtlı stokun tamamı maliyete atılırsa ÖDENECEK VERGİ (193 düşülmüş)", tl(max(net3, S0)) + " TL",
-                    f"Verginin hiç çıkmaması için gereken KDV hariç gider / mal faturası: {tl(ts['gereken'])} TL" if ts["gereken"] > 0
-                    else "Peşin ödenen vergi (193) yeterli; ek gider / mal faturası gerekmiyor.")
-            bolumler.insert(0, {
-                "baslik": f"Stok yetersiz — tüm stok maliyete atılırsa (dönem başı – {donem} sonu, kümülatif)", "kolonlar": ["Kalem", "Tutar (TL)"],
-                "satirlar": [[("Kâr" if z["kar_maliyetsiz"] > 0 else "Zarar") + " (maliyet atılmadan; Senaryo 2)", tl(z["kar_maliyetsiz"])],
-                             [stok_et + " — tamamı satış maliyeti olarak", tl(-ts["maliyet"])],
-                             ["Kalan " + ("kâr" if ts["kar"] > 0 else "zarar"), tl(ts["kar"])],
-                             ["Kanunen kabul edilmeyen giderler (689, 681)", tl(z["kkeg"])],
-                             ["Vergi matrahı", tl(ts["matrah"])]] + vs
-                + [["VERGİ ÇIKMAMASI İÇİN GEREKEN KDV HARİÇ GİDER / MAL FATURASI", tl(ts["gereken"])]],
-                "stil": {2: "kalin", 7: "kirmizi" if net3 > 0 else "yesil", 8: "kirmizi" if ts["gereken"] > 0 else "yesil"},
-                "not": "Stok, satışların maliyetini karşılamıyor: maliyet olarak en fazla kayıtlı stokun tamamı yazılabilir. Bu durumda "
-                       "kalan kâr üzerinden çıkacak vergi budur (kurumlar vergisi oranı %25). Son satır: ödenecek verginin sıfırlanması "
-                       "için bu kadar KDV hariç gider ya da (satılıp maliyete atılacak) mal alış faturası kaydedilmelidir"
-                       + (f"; 193 hiç dikkate alınmazsa matrahı sıfırlamak için {tl(ts['matrah'])} TL gerekir" if pesin > 0 else "")
-                       + ". Alış / ithalat kaydı eksikse önce onlar tamamlanmalıdır."})
+                    f"Verginin hiç çıkmaması için gereken KDV hariç stok / gider alışı: {tl(ts['gereken'])} TL" if ts["gereken"] > 0
+                    else "Peşin ödenen vergi (193) yeterli; ek stok / gider alışı gerekmiyor.")
         kum = f"dönem başı – {donem} sonu, kümülatif"
         if z["donemler"]:
             bolumler.append({"baslik": "Önceki dönemlerde satış maliyeti oranı",
                              "kolonlar": ["Maliyet fişi tarihi", "Dönem net satışı", "Satış maliyeti", "Oran"],
                              "satirlar": [[t.strftime("%d.%m.%Y"), tl(n), tl(s), yuzde(o)] for t, n, s, o in z["donemler"]]
-                             + [["Toplam", tl(z["ns_maliyetli"]), tl(z["smm_kayitli"]), yuzde(z["oran_kum"])]],
+                             + [["Toplam / ortalama oran", tl(z["ns_maliyetli"]), tl(z["smm_kayitli"]), yuzde(z["oran_kum"])]],
                              "stil": {len(z["donemler"]): "kalin"},
-                             "not": "Senaryo 1, en son maliyet fişinin oranını kullanır (tek bir düzeltme fişi bu oranı bozabilir)."})
+                             "not": "Senaryo 1, ortalama oranı kullanır (toplam satış maliyeti ÷ toplam net satış)."})
         if s1:
+            vs1, net1 = vergi_satirlari(s1["vergi"])
             bolumler.append({"baslik": f"Senaryo 1 — satış maliyeti atılmış gibi ({kum})", "kolonlar": ["Kalem", "Tutar (TL)"],
                              "satirlar": [["Maliyeti atılmamış net satış (son maliyet fişinden sonra)", tl(z["ns_maliyetsiz"])],
-                                          [f"Tahmini satış maliyeti ({yuzde(s1['oran'])})", tl(s1["smm"])],
+                                          [f"Tahmini satış maliyeti ({s1['oran_ad']} {yuzde(s1['oran'])})", tl(s1["smm"])],
                                           ["TAHMİNİ TİCARİ " + ("KÂR" if s1["kar"] > 0 else "ZARAR"), tl(s1["kar"])],
                                           ["Kanunen kabul edilmeyen giderler (689, 681)", tl(z["kkeg"])],
-                                          ["Tahmini vergi matrahı", tl(s1["matrah"])]] + vergi_satirlari(s1["vergi"])[0]
+                                          ["Tahmini vergi matrahı", tl(s1["matrah"])]] + vs1[:2]
                              + [[stok_et, tl(z["stok"])],
-                                ["KALAN STOK", tl(s1["kalan"])]],
-                             "stil": {2: "yesil" if s1["kar"] > 0 else "kalin", 7: "kalin", 9: "kirmizi" if z["yetersiz1"] else "kalin"},
+                                ["KALAN STOK", tl(s1["kalan"])],
+                                vs1[2]],            # ödenecek vergi en altta (kullanıcı kararı 21.12.2026)
+                             "stil": {2: "yesil" if s1["kar"] > 0 else "kalin", 8: "kirmizi" if z["yetersiz1"] else "kalin",
+                                      9: "kirmizi" if net1 > 0 else "yesil"},
                              "not": ("STOK YETERSİZ ! " if z["yetersiz1"] else "") + "Tahmindir: fiili stok sayımı ve amortisman dikkate "
                                     "alınmamıştır. Vergi, kurumlar vergisi oranıyla (%25) hesaplanmış; 193'teki peşin ödenen vergiler "
                                     "(ödenen geçici vergi, kesintiler) düşülmüştür."})
-        bolumler.append({"baslik": f"Senaryo 2 — maliyet atılmadan ({kum})", "kolonlar": ["Kalem", "Tutar (TL)"],
-                         "satirlar": [["6'lı hesaplar: gelirler − kayıtlı maliyet ve giderler", tl(z["gelir6"])],
-                                      ["7'li hesaplar: henüz yansıtılmamış giderler", tl(-z["gider7"])],
-                                      [("KÂR" if z["kar_maliyetsiz"] > 0 else "ZARAR") + " (maliyet atılmadan)", tl(z["kar_maliyetsiz"])],
-                                      ["Kanunen kabul edilmeyen giderler (689, 681)", tl(z["kkeg"])],
-                                      ["Vergi matrahı (kâr + kanunen kabul edilmeyen giderler)", tl(z["matrah2"])]]
-                         + vergi_satirlari(z["vergi2"])[0]
-                         + [[stok_et, tl(z["stok"])],
-                            ["Kâr stoktan düşülürse KALAN STOK", tl(z["kalan2"])]],
-                         "stil": {2: "yesil" if z["kar_maliyetsiz"] > 0 else "kalin", 7: "kalin", 9: "kirmizi" if z["yetersiz2"] else "kalin"},
-                         "not": ("Vergi, kurumlar vergisi oranıyla (%25) hesaplanmış; 193'teki peşin ödenen vergiler düşülmüştür. ") + ("STOK YETERSİZ ! " if z["yetersiz2"] else ("Zarar var; stoktan düşülecek kâr yok. " if z["kar_maliyetsiz"] <= 0
-                                                                           else "Stok bu kârı karşılıyor. "))
+        s2 = [["6'lı hesaplar: gelirler − kayıtlı maliyet ve giderler", tl(z["gelir6"])],
+              ["7'li hesaplar: henüz yansıtılmamış giderler", tl(-z["gider7"])],
+              [("KÂR" if z["kar_maliyetsiz"] > 0 else "ZARAR") + " (maliyet atılmadan)", tl(z["kar_maliyetsiz"])],
+              [stok_et + " — tamamı satış maliyetine atılır", tl(-ts["maliyet"])],
+              ["Kalan " + ("kâr" if ts["kar"] > 0 else "zarar") + " (stok sıfır)", tl(ts["kar"])],
+              ["Kanunen kabul edilmeyen giderler (689, 681)", tl(z["kkeg"])],
+              ["Vergi matrahı", tl(ts["matrah"])]] + vs2 + [
+              ["VERGİ ÇIKMAMASI İÇİN ALINMASI GEREKEN STOK / GİDER (KDV HARİÇ)", tl(ts["gereken"])]]
+        if pesin > 0 and ts["matrah"] != ts["gereken"]:
+            s2.append(["Matrahın sıfırlanması için alınması gereken stok / gider (KDV hariç)", tl(ts["matrah"])])
+        bolumler.append({"baslik": f"Senaryo 2 — stok tamamen maliyete atılırsa ({kum})", "kolonlar": ["Kalem", "Tutar (TL)"],
+                         "satirlar": s2,
+                         "stil": {2: "yesil" if z["kar_maliyetsiz"] > 0 else "kalin", 4: "kalin", 9: "kirmizi" if net3 > 0 else "yesil",
+                                  10: "kirmizi" if ts["gereken"] > 0 else "yesil"},
+                         "not": ("STOK YETERSİZ ! Stokun tamamı maliyete atılsa bile kâr kalıyor. " if z["yetersiz2"]
+                                 else ("Zarar var; maliyet atılmadan da kâr çıkmıyor. " if z["kar_maliyetsiz"] <= 0 else "Stok bu kârı karşılıyor. "))
+                                + "Vergi, kurumlar vergisi oranıyla (%25) hesaplanmış; 193'teki peşin ödenen vergiler düşülmüştür. Gereken alış: "
+                                  "ödenecek verginin sıfırlanması için bu kadar KDV hariç gider ya da (satılıp maliyete atılacak) mal alış "
+                                  "faturası kaydedilmelidir. Alış / ithalat kaydı eksikse önce onlar tamamlanmalıdır. "
                                 + f"159 hesabındaki ithalat dışı tutar ({tl(z['s159'])} TL) stok sayılmamıştır."})
         if z["stok_ith"]:
             bolumler.append({"baslik": "Stok nasıl hesaplandı", "kolonlar": ["Hesap", "Kayıttaki kanıt", "Tutar (TL)"],
