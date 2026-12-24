@@ -773,6 +773,16 @@ class TotpPenceresi(tk.Toplevel):
         self.destroy()
 
 
+def dogrulama_resmi(resim, iki_asamali=False):
+    """Luca doğrulama görüntüsünü pencerede okunacak boya getirir: küçük güvenlik kodu resmi 2 kat büyütülür, yalnız çok geniş görüntü
+    küçültülür. Authenticator ekranında görüntü bilgi amaçlıdır (kod resimde değil), küçük gösterilir."""
+    if resim.width() > (640 if iki_asamali else 1000):
+        return resim.subsample(2)
+    if not iki_asamali and resim.width() <= 400:
+        return resim.zoom(2)
+    return resim
+
+
 class LucaGirisPenceresi(tk.Toplevel):
     """Luca girişi programın içinde: üye (müşteri) no + kullanıcı adı + parola (kayıtlıysa sorulmaz).
     Hesabın Authenticator anahtarı tanımlıysa "İki Aşamalı Doğrulama" kodunu program üretir (pencere başına TEK otomatik deneme).
@@ -936,9 +946,7 @@ class LucaGirisPenceresi(tk.Toplevel):
         try:
             if not png:                             # görüntü alınamadı (kod adımı yine de sürer)
                 raise tk.TclError("görüntü yok")
-            self.resim = tk.PhotoImage(data=base64.b64encode(png))
-            if self.resim.width() > 640:
-                self.resim = self.resim.subsample(2)
+            self.resim = dogrulama_resmi(tk.PhotoImage(data=base64.b64encode(png)), iki_asamali)
             tk.Label(g, image=self.resim, bg="#f2f2f2", bd=1, relief="solid").pack(anchor="w")
         except tk.TclError:
             tk.Label(g, text="Görüntü gösterilemedi; 'Tarayıcıda elle giriş yap' ile deneyin.", bg=R["kart"], fg=R["kirmizi"], font=(YAZI, 9)).pack(anchor="w")
@@ -954,6 +962,9 @@ class LucaGirisPenceresi(tk.Toplevel):
         dugme(s, "Yeni kod", self._yeni_kod, kucuk=True).pack(side="left", padx=(8, 0))
         self.bekle(False, "")
         self.update_idletasks()
+        x, y, en, boy = self.winfo_x(), self.winfo_y(), self.winfo_screenwidth(), self.winfo_screenheight()
+        if 0 <= x < en and 0 <= y < boy:            # büyüyen pencere ana ekrandan taşmasın (ikinci monitördeyse yeri değişmez)
+            self.geometry(f"+{max(0, min(x, en - self.winfo_reqwidth() - 20))}+{max(0, min(y, boy - self.winfo_reqheight() - 80))}")
         self.kod.focus_set()
         if iki_asamali:
             self._totp_gonder()

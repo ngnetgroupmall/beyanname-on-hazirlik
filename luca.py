@@ -323,10 +323,50 @@ def sure_ozeti():
     return ozet
 
 
-def _dogrulama_goruntusu(pg, girdi):
-    """Luca'nın istediği doğrulamanın ekran görüntüsü (PNG): giriş formu; form yoksa/çok büyükse kod kutusunun çevresi; alınamazsa b"".
+# Güvenlik kodu resmi: görünür ve yüklenmiş captcha resmini işaretler, DOĞAL boyutunda PNG olarak verir (sayfada küçültülmüş olabilir).
+# Resmin adresi yeniden İSTENMEZ: her istek yeni kod üretir, ekrandaki geçersizleşir. '' = resim hazır değil, 'oge' = canvas okunamadı.
+_CAPTCHA_JS = """() => {
+    const i = [...document.images].find(r => /captcha/i.test((r.getAttribute('src') || '') + ' ' + r.id) && r.getClientRects().length
+                                             && r.complete && r.naturalWidth >= 80 && r.naturalHeight >= 25);
+    if (!i) return '';
+    i.setAttribute('data-kdv-captcha', '1');
+    try {
+        const c = document.createElement('canvas');
+        c.width = i.naturalWidth; c.height = i.naturalHeight;
+        const x = c.getContext('2d');
+        x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(i, 0, 0);
+        return c.toDataURL('image/png');
+    } catch (e) { return 'oge'; }
+}"""
+
+
+def _captcha_resmi(pg, bekle_sn=3):
+    """Yalnız güvenlik kodu resmi (PNG); bekle_sn içinde yüklenmezse ya da alınamazsa b"". Program kodu ÇÖZMEZ, resim kullanıcıya gösterilir."""
+    son = time.time() + bekle_sn
+    while True:
+        try:
+            r = pg.evaluate(_CAPTCHA_JS)
+            if r.startswith("data:image/png;base64,"):
+                return base64.b64decode(r.split(",", 1)[1])
+            if r == "oge":
+                return pg.locator("[data-kdv-captcha]").first.screenshot(timeout=3000)
+        except Exception:
+            pass                                    # sayfa geçiş hâlinde olabilir: süre dolana kadar yeniden bakılır
+        if time.time() >= son:
+            return b""
+        pg.wait_for_timeout(200)
+
+
+def _dogrulama_goruntusu(pg, girdi, iki_asamali=False):
+    """Luca'nın istediği doğrulamanın görüntüsü (PNG): güvenlik kodunun kendi resmi (23.12.2026: çevresiyle çekilince pencerede
+    okunmuyordu); resim yoksa giriş formu; form yoksa/çok büyükse kod kutusunun çevresi; alınamazsa b"".
     Hiçbir adım uzun beklemez. 27.11.2026: iki aşamalı doğrulama sayfasında 'girisForm' adlı form YOK; zaman aşımı verilmeyen
     bounding_box() onu 30 sn bekliyordu (her Luca girişi yarım dakika gecikiyordu)."""
+    if not iki_asamali:                             # Authenticator ekranında resim yok
+        resim = _captcha_resmi(pg)
+        if resim:
+            return resim
     try:
         form = pg.locator("form[name=girisForm]").first
         if form.count():                            # count() beklemez
@@ -400,10 +440,8 @@ def _gonder_ve_bekle(pg, gizli, bekle_sn, kod_girdisi=None):
                 iki_asamali = (len(ek) == 1 and "iki asamali dogrulama" in metin_duz and "authenticator" in metin_duz
                                and "captcha" not in (ek[0]["id"] + ek[0]["name"]).lower()
                                and not any("captcha" in (r["src"] + r["id"]).lower() for r in yapi["resimler"]))
-                if not iki_asamali:
-                    pg.wait_for_timeout(700)         # güvenlik kodu resmi yüklensin (Authenticator ekranında resim yok)
                 tg = time.perf_counter()
-                resim = _dogrulama_goruntusu(pg, ek[0])
+                resim = _dogrulama_goruntusu(pg, ek[0], iki_asamali)      # güvenlik kodu resminin yüklenmesini bekler
                 _sure("doğrulama görüntüsü", tg)
                 return "dogrulama", {"resim": resim, "mesaj": mesaj[i:i + 220], "iki_asamali": iki_asamali,
                                      "yapi": f"{_yapi_ozeti(yapi)}; kod kutusu={_girdi_secici(ek[0])}; düğmeler: {dugme_ozeti}"}

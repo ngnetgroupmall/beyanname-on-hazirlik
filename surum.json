@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.22.2",
+  "surum": "2026.12.24.1",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "37b6a84280b13db0ba1382d5839e0e3c52500960ffcd43d75d492a6f5f7b4143",
@@ -19,7 +19,7 @@
     "kisayol.py": "e2c3d49c754756467794e5b44f73535eeef4f51dd50599fc00371ea53b7b2c94",
     "komut.py": "e8f2f79002e5c5f3a3f8ae12da87a3057b0ea0667ee7b1631244d91367e6a776",
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",
-    "luca.py": "9f88c28df40c81ba2674dd4a69177198ad7ff1451ce84e3712a9e084e98a9a72",
+    "luca.py": "7eacbcf8f41cf955668ea7c30e20867cf7f6322bc8c201519258acfa0392e845",
     "luca_havuz.py": "2ebcc89026d68887380e6a6fb5dfdf32dade7e21987dc6831cd711a9527640a6",
     "luca_islem.py": "9f37fce1f2490d9501ba450226c9eccc3646680d94ceaec661640f07edbf6408",
     "luca_kasasi.py": "474faa258c93478e628bbc7608a6d3bc0fa7a91c43fa92111ed7796cfbaac2c4",
@@ -27,7 +27,7 @@
     "mihsap.py": "f4b017b7faa91cc34b3017d326730f71f4005c484ea553d1aa19e728a719b030",
     "mihsap_kasasi.py": "2bf602ecae2b235c3f0d68848ee99358eca8d25b79000bb979438fdc4f13cb83",
     "mihsap_masaustu.py": "1e81931a8f04e419fd7969ffa8386dd4c5480796876f6b0404656b4f9aef84a0",
-    "onhazirlik.py": "c299a2bef978b0ac937cdbe3899da965fb11520d7aa32f12834169f6dcca1ef4",
+    "onhazirlik.py": "0c82010c507b5389236fd6d9e4bbd09c33c1b4fd818b085b2006aca90b5fc7e0",
     "onizleme.py": "e3e39a3bdb613b6512d3ffd5da7f678b58af0c5d1b573c28c724a0d8eaa712f7",
     "onizleme_pencere.py": "fbc30491c8413108df31aa5b77b4beb7ad0945a84e67c7f0956c395e677878bc",
     "ozet.py": "e7409c6d69172a999223cef386b8e3bf2537110cb7730cab6832f0c469e87192",
