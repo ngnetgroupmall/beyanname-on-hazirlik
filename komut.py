@@ -401,6 +401,11 @@ def _sonuc_yaz(k):
             yaz("  Atlanan: " + ", ".join(t["atlanan"]))
 
 
+AE_GETIR_YOK_YARDIM = ("Luca'da belge 'GİB'den Getir'ini yapma: luca_ae_alis/satis ve luca_esmm_alis/satis öncesi (e-SMM ünvan yazımı dahil) "
+                       "ve fatura sorgularının (efatura/earsiv) Luca ön indirmesi / Luca yedeği öncesi. Yalnız Luca'ya daha önce "
+                       "getirilmiş belgeler okunur. Etkilenmeyenler: luca_utts kendi getirmesini yine yapar; E-Mükellef'in kendi GİB "
+                       "sorgusunu --gib-yok kapatır. "
+                       "Varsayılan: yapılır (kullanıcı kararı 11.12.2026; fatura yolu 25.12.2026)")
 KDV_DISI = ("luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "tahsilat", "luca_esmm_satis", "gecici_kurumlar")   # onhazirlik.KDV_DISI ile aynı
 MUHSGK_SETI = ("muhsgk", "luca_bordro", "sgk6661", "sgk_giris_cikis", "alindi", "luca_kebir", "luca_esmm_alis")   # onhazirlik HAZIR 'MUHSGK'
 PROFILLER = {"kdv": "KDV işi: tüm sorgular, bordro / SGK 6661 / SGK işe giriş-çıkış / Ödeme-Alındı / GİB tahsilat / e-SMM satış hariç",
@@ -723,8 +728,7 @@ def main(argv=None):
         if ad == "calistir":
             x.add_argument("--sorgu", nargs="+", required=True)
             x.add_argument("--gib-yok", action="store_true", help="e-fatura/e-arşiv/e-tebligatta GİB'den yeniden sorgulama (hızlı, eksik olabilir)")
-            x.add_argument("--ae-getir-yok", action="store_true", help="luca_ae_alis/satis ve luca_esmm_alis/satis öncesi Luca'da GİB'den Getir (ve e-SMM ünvan yazımı) yapma "
-                           "(varsayılan: yapılır; kullanıcı kararı 11.12.2026)")
+            x.add_argument("--ae-getir-yok", action="store_true", help=AE_GETIR_YOK_YARDIM)
             x.add_argument("--pdf", action="store_true")
             x.add_argument("--bekle", type=int, default=7200)       # AE öncesi GİB'den Getir yön başına 20 dk sürebilir
         x.set_defaults(f=f)
@@ -736,7 +740,7 @@ def main(argv=None):
         if ad == "toplu":
             x.add_argument("--sorgu", nargs="+", required=True)
             x.add_argument("--gib-yok", action="store_true")
-            x.add_argument("--ae-getir-yok", action="store_true")
+            x.add_argument("--ae-getir-yok", action="store_true", help=AE_GETIR_YOK_YARDIM)
             x.add_argument("--pdf", action="store_true")
         x.add_argument("--bekle", type=int, default=4 * 3600)
         x.set_defaults(f=f)

@@ -58,6 +58,10 @@ class Iptal(LucaHatasi):
     """Kullanıcı durdurdu (hata sayılmaz)."""
 
 
+class DonemYok(LucaHatasi):
+    """Firmanın Luca dönem listesinde istenen ayı içeren mali dönem yok (ör. yeni yılın dönemi henüz açılmamış)."""
+
+
 class LucaKilitli(LucaHatasi):
     """Luca ekranı zaman aşımıyla kilitlendi ('Zaman Aşımı - Parola Girişi' penceresi): oturum yeniden açılmalı."""
 
@@ -836,7 +840,7 @@ def _firma_degistir(pg, fr, sirket_id, yil, ay, ay_bas, ay_son, gunluk, iptal):
         if donem_id is None:
             time.sleep(0.5)
     if donem_id is None:
-        raise LucaHatasi(f"Luca'da {ay:02d}/{yil} ayını içeren mali dönem bulunamadı.")
+        raise DonemYok(f"Luca'da {ay:02d}/{yil} ayını içeren mali dönem bulunamadı.")
     fr.select_option("select[name=DonemCombo]", donem_id)
     if iptal():
         raise Iptal("İptal edildi.")

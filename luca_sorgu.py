@@ -229,13 +229,22 @@ def ae_tekillestir(tablo):
     """AE tablosunda aynı belgenin birden çok kaynaktan gelen satırlarını (ör. TÜRMOB + 'GİB'den Getir' kopyası) teke indirir
     (11.12.2026). Anahtar ETTN; yoksa (VKN 10 haneye tamamlanmış, belge no). Tutulan: fiş no dolu olan, eşitse GİB dışı kaynak
     (GİB kopyası kilitli kalır, TÜRMOB ekranından muhasebeleşir), eşitse ilk. Kaynak ve iptal/itiraz metinleri birleşir; kolonlar
-    aynı kalır (ozet indeksle okur). Döner: (tablo, mükerrer satır sayısı, iki ayrı fişte görünen belgeler)."""
+    aynı kalır (ozet indeksle okur). ETTN'siz satır, (VKN, no)'su TEK bir ETTN grubuyla aynıysa o gruba katılır; tutulan satır
+    ETTN'sizse grubun ETTN'si ona yazılır (25.12.2026). Döner: (tablo, mükerrer satır sayısı, iki ayrı fişte görünen belgeler)."""
+    def no_anahtari(r):
+        return ("no", r[2].strip().zfill(10), r[1].strip().upper()) if r[1].strip() and r[2].strip() else None
+
     def anahtar(r):
         if r[9].strip():
             return ("ettn", r[9].strip().lower())
-        if r[1].strip() and r[2].strip():
-            return ("no", r[2].strip().zfill(10), r[1].strip().upper())
-        return None
+        k = no_anahtari(r)
+        if k is not None and len(ettnli.get(k, ())) == 1:       # ETTN'siz kopya: aynı (VKN, no)'lu TEK ETTN grubuna katılır
+            return next(iter(ettnli[k]))
+        return k
+    ettnli = {}                                     # ilk geçiş: (VKN, no) -> o kimlikle görülen ETTN anahtarları
+    for r in tablo:
+        if r[9].strip() and no_anahtari(r) is not None:
+            ettnli.setdefault(no_anahtari(r), set()).add(("ettn", r[9].strip().lower()))
     gruplar, sira = {}, []
     for r in tablo:
         k = anahtar(r)
@@ -255,11 +264,40 @@ def ae_tekillestir(tablo):
         sec = sorted(g, key=lambda r: (not r[7].strip(), r[5].startswith("GİB")))[0][:]
         sec[5] = " + ".join(dict.fromkeys(r[5] for r in g if r[5]))
         sec[8] = " / ".join(dict.fromkeys(r[8] for r in g if r[8].strip()))
+        if not sec[9].strip():                      # tutulan satır ETTN'siz kopyaysa grubun ETTN'si kaybolmasın
+            sec[9] = next((r[9] for r in g if r[9].strip()), sec[9])
         fisler = list(dict.fromkeys(r[7].strip() for r in g if r[7].strip()))
         if len(fisler) > 1:
             iki_fis.append(f"{sec[1]} (fiş {', '.join(fisler)})")
         out.append(sec)
     return out, mukerrer, iki_fis
+
+
+def ae_kebir_kolonu(kolonlar, tablo, kebir_ev):
+    """AE tablosuna son kolon olarak "Kebirde fiş" ekler: AE'de fiş no BOŞ olan belgenin evrak no'su kebirde geçiyorsa o fiş(ler).
+    kebir_ev: kebir_evraklari() ya da None (kebir bu koşuda yok: kolon boş kalır). Eşleşme yalnız evrak no iledir (kebirde VKN
+    yok): farklı satıcının aynı numaralı belgesi de olabilir, bu yüzden kesin kayıt değil ADAYDIR. İlk 10 kolon değişmez."""
+    ek = []
+    for r in tablo:
+        fisler = () if kebir_ev is None or r[7].strip() or not r[1].strip() else kebir_ev.get(r[1].strip().upper(), ())
+        ek.append(r + [", ".join(sorted(fisler))])
+    return list(kolonlar) + ["Kebirde fiş"], ek
+
+
+def ae_fis_ozeti(tablo, kebir_var):
+    """AE tablosunun (ae_kebir_kolonu sonrası) muhasebeleşme cümlesi (saf işlev; testlenir)."""
+    fisli = sum(1 for r in tablo if r[7].strip())
+    elle = [r for r in tablo if not r[7].strip() and r[10]]
+    kalan = len(tablo) - fisli - len(elle)
+    if not kebir_var:
+        return (f"{len(tablo)} belge; {fisli} muhasebeleşmiş, {kalan} muhasebeleşmemiş (yalnız AE fiş no'ya göre; kebir bu koşuda yok, "
+                "elle kesilmiş fiş kontrol edilemedi — luca_kebir ile birlikte çalıştırın).")
+    mesaj = f"{len(tablo)} belge; {fisli} muhasebeleşmiş (AE fiş no)"
+    if elle:
+        mesaj += (f", {len(elle)} belge AE'de fiş no boş ama KEBİRDE evrak no ile bulundu (elle kesilmiş fiş olabilir; yalnız evrak no "
+                  "eşleşmesi — yeniden muhasebeleştirmeden önce belgeyle doğrulayın): "
+                  + ", ".join(f"{r[1]} (fiş {r[10]})" for r in elle[:5]) + (" …" if len(elle) > 5 else ""))
+    return mesaj + f"; {kalan} muhasebeleşmemiş (AE fiş no boş, kebirde evrak no yok)."
 
 
 # ================================================================ çalıştırma
@@ -353,12 +391,14 @@ def calistir(anahtar, ctx, pg, sirket_id, ay, yil, gunluk, iptal=lambda: False, 
         kapsam = f"Belge tarihi {ay_adi} (Luca'ya getirilmiş belgeler)"
         kolonlar, tablo = ae_tablosu(liste)
         tablo, mukerrer, iki_fis = ae_tekillestir(tablo)
+        keb = (onbellek or {}).get("kebir")         # aynı koşunun kebiri: AE'de fiş no boş ama elle fişi kesilmiş belge bulunur
+        kebir_ev = kebir_evraklari(keb[2]) if keb and keb[0] == str(sirket_id) and keb[1] == str(donem_id) else None
+        kolonlar, tablo = ae_kebir_kolonu(kolonlar, tablo, kebir_ev)
         if not tablo:
             return emukellef._sonuc(ad, kapsam, "kayit_yok", "Luca Akıllı Entegrasyon'da bu ay için belge yok "
                                     "(Luca'da 'Belgeleri Getir' yapılmamış olabilir).", kolonlar), None
-        fisli = sum(1 for r in tablo if r[7])
         iptalli = [r for r in tablo if r[8]]
-        mesaj = f"{len(tablo)} belge; {fisli} muhasebeleşmiş, {len(tablo) - fisli} muhasebeleşmemiş (fiş no boş)."
+        mesaj = ae_fis_ozeti(tablo, kebir_ev is not None)
         if iptalli:
             mesaj = (f"ACİL: {len(iptalli)} belgede iptal/itiraz bilgisi var: " + "; ".join(f"{r[1]} {r[3][:25]} ({r[8]})" for r in iptalli[:5])
                      + (" …" if len(iptalli) > 5 else "") + ". " + mesaj)

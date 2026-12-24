@@ -12,7 +12,7 @@ import json
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
@@ -75,10 +75,22 @@ def _sayi(v):
         return None
 
 
+def _kurus(x):
+    """Decimal'e çevrilebilen değer -> 2 haneli float (yarım kuruş YUKARI; float round'un ikili kesir hatası olmasın)."""
+    d = Decimal(str(x))
+    if not d.is_finite():                           # nan / inf: quantize hata vermeden nan döndürür
+        raise InvalidOperation(str(x))
+    return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _tr_sayi(v):
-    """Türkçe biçimli tutar metni ("96.035,95", "3.500,00 TRY") -> float. Sayı gelirse olduğu gibi. Okunamazsa None."""
+    """Türkçe biçimli tutar metni ("96.035,95", "3.500,00 TRY") -> float. Sayı gelirse olduğu gibi. Okunamazsa None.
+    Binlik kuralı kdv_kar.sayi_coz ile aynıdır: virgülsüz "3.500" binliktir, "0.125" ondalıktır (25.12.2026)."""
     if isinstance(v, (int, float)):
-        return round(float(v), 2)
+        try:
+            return _kurus(v)
+        except InvalidOperation:                    # nan / inf
+            return None
     s = str(v or "").strip()
     if not s or s.lower() == "null":
         return 0.0
@@ -87,11 +99,11 @@ def _tr_sayi(v):
         return None
     if "," in t:
         t = t.replace(".", "").replace(",", ".")
-    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):     # "3.500" = üç bin beş yüz
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+", t):     # "3.500" = üç bin beş yüz
         t = t.replace(".", "")
     try:
-        return round(float(t), 2)
-    except ValueError:
+        return _kurus(t)
+    except InvalidOperation:
         return None
 
 
@@ -572,6 +584,30 @@ def todeb(ctx, mid, ay, yil, iptal=lambda: False):
 
 
 # ================================================================ 109 sorumlu sıfatıyla ödenen KDV
+def _s109_tutar(v):
+    """109 listesindeki 'odenen' -> float; boş / null / okunamayan None (boş tutar 0 sayılıp toplam satırı sanılmasın)."""
+    if v is None or (isinstance(v, str) and (not v.strip() or v.strip().lower() == "null")):
+        return None
+    return _tr_sayi(v)
+
+
+def _s109_toplam_ayir(satirlar):
+    """E-Mükellef 109 listesinin SON satırı ödeme değil GİB'in toplam satırıdır: tarihi, vergi dairesi ve tahsil şekli boş, tutarı
+    tarihli ödemelerin toplamı (kayıtlı 10 sonucun 10'unda böyle, ör. 292,76 + 2.469,75 = 2.762,51; 25.12.2026). Bu satır ödeme
+    sayılınca toplam iki katı çıkıyordu. Yalnız kuruşu kuruşuna doğrulanan toplam satırı listeden ayrılır; doğrulanamayan
+    tarihsiz satıra dokunulmaz, sayısı döner. Döner: (satırlar, ayrılan toplam satırının tutarı | None, kalan tarihsiz satır sayısı)."""
+    def bos(v):
+        return not str(v if v is not None else "").strip()
+    tarihsiz = [r for r in satirlar if bos(r[0])]
+    son = satirlar[-1]
+    if len(satirlar) >= 2 and len(tarihsiz) == 1 and tarihsiz[0] is son and bos(son[2]) and bos(son[3]) \
+            and all(isinstance(r[1], (int, float)) for r in satirlar):
+        odemeler = _topla(r[1] for r in satirlar[:-1])
+        if odemeler is not None and Decimal(str(odemeler)).quantize(Decimal("0.01")) == Decimal(str(son[1])).quantize(Decimal("0.01")):
+            return satirlar[:-1], son[1], 0
+    return satirlar, None, len(tarihsiz)
+
+
 def sorumlu_109(ctx, mid, ay, yil):
     s_ay, s_yil = _sonraki_ay(ay, yil)
     sorgu = "109 - Sorumlu Sıfatıyla Ödenen KDV"
@@ -589,13 +625,20 @@ def sorumlu_109(ctx, mid, ay, yil):
                 return _sonuc(sorgu, kapsam, "kayit_yok", m or "Kayıt yok.")
             return _sonuc(sorgu, kapsam, "hata", m or "Beklenmeyen yanıt.")
         kolonlar = ["Ödeme tarihi", "Tutar", "Vergi dairesi", "Tahsil şekli"]
-        satirlar = [[x.get("odemeTarihi"), _tr_sayi(x.get("odenen")), x.get("vdKodu"), x.get("thsSekli")] for x in liste]
+        liste = [x if isinstance(x, dict) else {} for x in liste]
+        satirlar = [[x.get("odemeTarihi"), _s109_tutar(x.get("odenen")), x.get("vdKodu"), x.get("thsSekli")] for x in liste]
         if not satirlar:
             return _sonuc(sorgu, kapsam, "kayit_yok", "Kayıt yok.", kolonlar)
+        satirlar, toplam_satiri, tarihsiz = _s109_toplam_ayir(satirlar)
         mesaj = (f"{len(satirlar)} ödeme. KDV1 109 satırına hangi ödemenin yazılacağını ödeme tarihine göre seçin; "
                  "KDV2 ödeme sorgusundaki ödemeyle aynısı olabilir, iki kez saymayın.")
+        if toplam_satiri is not None:
+            mesaj += f" GİB'in toplam satırı ({_tl_yaz(toplam_satiri)}) ödemelerin toplamıyla tutuyor; ödeme sayılmadı, listeden ayrıldı."
+        if tarihsiz:
+            mesaj += (f" UYARI: {tarihsiz} tarihsiz satır var (GİB'in toplam satırı olabilir ama tutarı tarihli ödemelerin toplamına eşit "
+                      "değil ya da doğrulanamadı); toplama katıldı, toplamı ödeme tarihli satırlardan doğrulayın.")
         if _okunamayan(satirlar, [1]):
-            mesaj += " UYARI: okunamayan tutar var."
+            mesaj += " UYARI: okunamayan tutar var; toplam KISMİ (okunamayan satır toplamda yok)."
         return _sonuc(sorgu, kapsam, "veri", mesaj, kolonlar, satirlar, _topla(s[1] for s in satirlar))
     except OturumYok:
         raise

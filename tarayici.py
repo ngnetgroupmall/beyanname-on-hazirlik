@@ -1549,7 +1549,9 @@ class Isci:
         işleviyle; belgeler Luca'nın Akıllı Entegrasyon listesine eklenir (muhasebe fişi kesilmez). Döner: {not, sorun, tam}.
         Aynı firma/dönem/tür için sonuç 20 dk saklanır: otomatik tekrar denemeleri getirmeyi yeniden BAŞLATMAZ (kısmi kayıttan
         sonra üst üste getirme olmasın; önbellekten dönen sonuçta "onbellek": True). Ek alanlar (11.12.2026): "eksik" (getirilmeyen
-        ya da atlanan aralık var), "yeni" (bu getirmede eklenen). bitis: time.monotonic() son tarihi (tüm çağrılara ortak süre)."""
+        ya da atlanan aralık var), "yeni" (bu getirmede eklenen). bitis: time.monotonic() son tarihi (tüm çağrılara ortak süre).
+        Sonraki ayın aralığı açık mali dönemin dışındaysa (Aralık dönemi) o aralığı içeren döneme geçilip orada getirilir ve
+        çıkışta asıl döneme dönülür; dönülemezse LucaHatasi çağırana çıkar (25.12.2026)."""
         if self.salt_okuma:
             return {"not": "İkinci Luca hesabında GİB'den Getir yapılmadı (yalnız okuma; liste Luca'da olanla sınırlı).",
                     "sorun": False, "tam": False, "eksik": True, "yeni": 0}
@@ -1560,18 +1562,50 @@ class Isci:
             return {**e[1], "onbellek": True}
         araliklar, notlar = luca_sorgu.getir_araliklari(ay, yil, son_gun)      # e-SMM: son_gun=10 (12.12.2026)
         yapilan, sorun, yeni, kayitli = [], False, 0, 0
+        baska_donem = False                         # sonraki ay aralığı için başka mali döneme geçildi: çıkışta asıl döneme dönülür
+        yayiliyor = True                            # try bloğundan istisna (İptal vb.) yayılıyor mu
+
+        def asil_doneme_don():
+            geri = luca.firma_sec(pg, sid, yil, ay, self._log)
+            if str(geri) != str(donem_id):
+                raise luca.LucaHatasi(f"Luca'da {ay:02d}/{yil} mali dönemine geri dönülemedi (açık dönem {geri}, beklenen {donem_id}).")
         try:
             d = luca.donem_bilgisi(self.ctx, pg, sid, donem_id)
             d_bas, d_bit = luca_sorgu._donem_tarihi(d, "donem_bas"), luca_sorgu._donem_tarihi(d, "donem_bit")
             for bas, bit in araliklar:
+                g_donem = donem_id                  # bu aralığın getirileceği mali dönem
                 if d_bas and d_bit:                 # ay ortasında başlayan/biten mali dönemde aralığın dönem içindeki kısmı getirilir
                     k_bas, k_bit = max(bas, d_bas), min(bit, d_bit)
-                    if k_bas > k_bit:
+                    if k_bas > k_bit and bas.month == ay:
                         notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y} Luca'da açık mali dönemin dışında; bu aralık getirilmedi.")
-                        if bas.month == ay:         # beyan ayının kendisi getirilmedi: liste eksik
-                            sorun = True
+                        sorun = True                # beyan ayının kendisi getirilmedi: liste eksik
                         continue
-                    if (k_bas, k_bit) != (bas, bit):
+                    if k_bas > k_bit:
+                        # Sonraki ayın aralığı açık mali dönemin dışında (Aralık dönemi: Ocak 1–15 yeni yılın mali dönemindedir).
+                        # O aralığı içeren döneme geçilip orada getirilir (UTTS'deki gibi; 25.12.2026). Dönem Luca'da yoksa aralık
+                        # atlanır ("eksik" kalır, nedeni nota yazılır); beyan ayı etkilenmediğinden "sorun" sayılmaz.
+                        aralik = f"{bas:%d.%m}–{bit:%d.%m.%Y}"
+                        baska_donem = True
+                        try:
+                            g_donem = luca.firma_sec(pg, sid, bas.year, bas.month, self._log, self._iptal_mi)
+                            d2 = luca.donem_bilgisi(self.ctx, pg, sid, g_donem)
+                            b2, e2 = luca_sorgu._donem_tarihi(d2, "donem_bas"), luca_sorgu._donem_tarihi(d2, "donem_bit")
+                        except (luca.Iptal, luca.LucaKilitli):
+                            raise
+                        except luca.DonemYok:
+                            notlar.append(f"{aralik}: Luca'da bu aralığı içeren mali dönem açılmamış; getirilmedi. Dönem Luca'da "
+                                          "açılınca sorguyu yeniden çalıştırın (beklemekle düzelmez).")
+                            continue
+                        except luca.LucaHatasi as e:     # geçici hata (bağlantı, pencere): dönem yok SAYILMAZ, sonraki denemede yinelenir
+                            notlar.append(f"{aralik}: Luca'da bu aralığın mali dönemine geçilemedi ({str(e).splitlines()[0][:120]}); "
+                                          "getirilmedi.")
+                            continue
+                        if str(g_donem) == str(donem_id) or not (b2 and e2) or max(bas, b2) > min(bit, e2):
+                            notlar.append(f"{aralik}: Luca'da bu aralığı içeren mali dönem bulunamadı; getirilmedi.")
+                            continue
+                        k_bas, k_bit = max(bas, b2), min(bit, e2)
+                        notlar.append(f"{k_bas:%d.%m}–{k_bit:%d.%m.%Y} Luca'nın {b2:%d.%m.%Y}–{e2:%d.%m.%Y} mali döneminde getiriliyor.")
+                    elif (k_bas, k_bit) != (bas, bit):
                         notlar.append(f"Mali dönem {d_bas:%d.%m.%Y}–{d_bit:%d.%m.%Y}: {k_bas:%d.%m}–{k_bit:%d.%m.%Y} getiriliyor.")
                     bas, bit = k_bas, k_bit
                 if bitis is not None:
@@ -1582,9 +1616,9 @@ class Isci:
                             sorun = True
                         break
                     toplam_sn = min(toplam_sn, int(kalan))
-                fr = luca.ae_belge_ekrani(pg, sid, donem_id, ekran_tur)
+                fr = luca.ae_belge_ekrani(pg, sid, g_donem, ekran_tur)
                 self._log(f"  {ad}: Luca'da GİB'den getiriliyor ({bas:%d.%m.%Y}–{bit:%d.%m.%Y})…")
-                r = luca.ae_getir(pg, fr, ekran_tur, sid, donem_id, bas, bit, self._log, self._iptal_mi, toplam_sn=toplam_sn, ad=ad + ": ")
+                r = luca.ae_getir(pg, fr, ekran_tur, sid, g_donem, bas, bit, self._log, self._iptal_mi, toplam_sn=toplam_sn, ad=ad + ": ")
                 yeni += r["kaydedilen"]
                 kayitli += r["kayitli"]
                 if r["tamam"]:
@@ -1594,11 +1628,19 @@ class Isci:
                     if bas.month == ay:             # beyan ayının kendisi tam getirilemedi: liste eksik olabilir
                         sorun = True
                     break
+            yayiliyor = False
         except luca.Iptal:
             raise
         except luca.LucaHatasi as e:
+            yayiliyor = False
             sorun = True
             notlar.append("Luca 'GİB'den Getir' yapılamadı: " + str(e).splitlines()[0][:200])
+        finally:
+            if baska_donem and yayiliyor:           # İptal vb. yayılırken: asıl döneme en iyi çabayla dön, yayılan istisnayı maskeleme
+                try:
+                    asil_doneme_don()
+                except Exception:
+                    pass
         metin = (f"Luca'da GİB'den Getir yapıldı ({', '.join(yapilan)}): {yeni} yeni belge, {kayitli} zaten kayıtlı. " if yapilan else "") \
             + " ".join(notlar)
         sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun, "eksik": len(yapilan) < len(araliklar),
@@ -1606,6 +1648,10 @@ class Isci:
         self._log(f"  {ad}: " + (sonuc["not"] or "GİB'den getirilecek aralık yok."))
         if yapilan or yeni or kayitli or not sorun:  # hiç başlamamış getirme (ekran/firma hatası) saklanmaz: otomatik tekrar yeniden
             onbellek[k] = (time.time(), sonuc)       # dener; kısmen yapılmış getirme saklanır (üst üste getirme olmasın) (21.12.2026)
+        if baska_donem:
+            # Çağıranlar donem_id ile sürer (liste, belge ekranı, yazma): asıl döneme dönülmeden çıkılmaz. Dönülemezse hata ÇAĞIRANA
+            # çıkar (oturum düştüyse çağıran LucaOturumYok'a çevirir). Sonuç önce önbelleğe yazıldı: yapılan getirme yeniden başlamaz.
+            asil_doneme_don()
         return sonuc
 
     def _luca_fatura_yedegi(self, anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, gib_mesaj, sayac, on_indir=False, getir_yap=True):
@@ -1806,7 +1852,9 @@ class Isci:
         son = max((str(r[i_tarih]) for r in satirlar if len(str(r[i_tarih])) == 10), key=sira, default="")
         notlar = [f"E-Mükellef GİB sorgusu yapılamadı ({gib_mesaj}); belgeler LUCA AKILLI ENTEGRASYON'dan alındı: Luca'da {len(bu)} belge"
                   + (f", {atlanan} tanesi E-Mükellef listesinde zaten vardı" if atlanan else "")
-                  + (f" (son belge tarihi {son})." if getir["tam"] else
+                  + (f" (son belge tarihi {son})." if getir["tam"] and not getir.get("eksik") else
+                     " (beyan ayı Luca'da GİB'den getirildi, sonraki ayın aralığı getirilemedi: geç düşen belge eksik olabilir"
+                     + (f"; son belge tarihi {son}" if son else "") + ")." if getir["tam"] else
                      " (yalnız Luca'ya getirilmiş belgeler; Luca'da 'GİB'den Getir' tamamlanmadığı için eksik olabilir"
                      + (f"; son belge tarihi {son}" if son else "") + ").")]
         if getir["not"]:
@@ -1833,10 +1881,16 @@ class Isci:
             kaynak = "luca"
         return kaynak == "luca" and bool(str(f.get("luca_sirket_id") or "").strip())
 
+    @staticmethod
+    def _fatura_getir_acik(secim):
+        """Fatura sorgularının Luca ön indirmesinde 'GİB'den Getir' yapılsın mı: "Önce GİB'den yeniden sorgula" (earsiv_gib) açık VE
+        --ae-getir-yok verilmemiş olmalı (25.12.2026: --ae-getir-yok Luca'daki TÜM GİB'den Getir'leri kapatır)."""
+        return bool(secim.get("earsiv_gib", True)) and secim.get("ae_getir", True) is not False
+
     def _luca_fatura_on_indir(self, anahtar, f, ay, yil, secim, dosyalar):
         """E-Mükellef'ten önce, belgelerin XML'ini Luca Akıllı Entegrasyon'dan (Luca sunucusunun GİB görüntüleme isteği) aynı fatura
         klasörüne indirir; E-Mükellef geçişi bunları diskte bulup ("vardı") yalnız eksikleri indirir. PDF bu geçişte üretilmez.
-        "Önce GİB'den yeniden sorgula" kapalıysa Luca'da da GİB'den Getir yapılmaz. Hiçbir hata E-Mükellef akışını bozmaz.
+        "Önce GİB'den yeniden sorgula" kapalıysa ya da --ae-getir-yok verildiyse Luca'da da GİB'den Getir yapılmaz. Hiçbir hata E-Mükellef akışını bozmaz.
         Döner: {"kayitlar": [döküm kayıtları], "xml_var": n, "xml_yok": k, "not": str}."""
         ad = dict(SORGULAR).get(anahtar, anahtar)
         kayitlar, sayac = [], {}
@@ -1847,7 +1901,7 @@ class Isci:
             with hedef._gib_sirasi(f.get("luca_sirket_id")):
                 r = hedef._luca_fatura_yedegi(anahtar, f, ay, yil, {**secim, "pdf": False}, s_bos, kayitlar, dosyalar,
                                               "Luca öncelikli", sayac, on_indir=True,
-                                              getir_yap=bool(secim.get("earsiv_gib", True)))
+                                              getir_yap=self._fatura_getir_acik(secim))
             sonuc["satirlar"], sonuc["kolonlar"] = list(r.get("satirlar") or []), list(r.get("kolonlar") or [])
             if not kayitlar:
                 sonuc["not"] = (r.get("mesaj") or "").replace("Luca yedeği kullanılamadı:", "").strip()[:300]
@@ -1867,8 +1921,8 @@ class Isci:
     def _luca_on_birlestir(on, s, kayitlar):
         """Luca ön indirmesinin döküm kayıtlarından E-Mükellef geçişinde olmayanları (belge no + satıcı VKN) dökümle birleştirir;
         sonuç mesajına XML kaynağını ekler."""
-        def anahtar(x):
-            return (str(x.get("no") or ""), re.sub(r"\D", "", str(x.get("satici_vkn") or "")))
+        def anahtar(x):                             # ortak kural: VKN'de baştaki sıfır, no'da büyük/küçük harf farkı aynı belgedir
+            return emukellef._vkn_no_anahtari(x.get("satici_vkn"), x.get("no"))
         mevcut = {anahtar(x) for x in kayitlar}
         ek = [x for x in on["kayitlar"] if "XML var" in str(x.get("durum") or "") and anahtar(x) not in mevcut]
         kayitlar.extend(ek)
@@ -2166,7 +2220,8 @@ class Isci:
                 # GİB bu mükellef için müşavire sorgu izni vermiyor (kalıcı): belgeler Luca Akıllı Entegrasyon'dan alınır
                 l_hedef = self._luca_hedef(f)
                 with l_hedef._gib_sirasi(f.get("luca_sirket_id")):
-                    s = l_hedef._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"], isle.sayac)
+                    s = l_hedef._luca_fatura_yedegi(anahtar, f, ay, yil, secim, s, kayitlar, dosyalar, bilgi["gib_yetki_yok"], isle.sayac,
+                                                    getir_yap=secim.get("ae_getir", True) is not False)
             if on is not None:
                 self._luca_on_birlestir(on, s, kayitlar)
                 if tur == "earsiv":
@@ -2835,7 +2890,7 @@ class Isci:
                 return yurut(indisler, ilk)[0]
             serit_dosyalari = []                    # şeridin kendi listesi: ana işçi 'dosyalar'ı koşu sırasında yeniden kurabiliyor
             ortak = {({"gelen": "alis", "giden": "satis"}[y], t) for y, t in (FATURA_SORGULARI[secilen[i][0]] for i in diger
-                     if secilen[i][0] in FATURA_SORGULARI)} if secim.get("earsiv_gib", True) and self._fatura_luca_oncelikli(f) else set()
+                     if secilen[i][0] in FATURA_SORGULARI)} if self._fatura_getir_acik(secim) and self._fatura_luca_oncelikli(f) else set()
 
             def serit_islevi(isci):
                 isci._luca_onbellek, isci._getir_ortak = self._luca_onbellek, ortak

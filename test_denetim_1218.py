@@ -193,6 +193,14 @@ def test_getir_beyan_ayi_donem_disinda_sorundur(monkeypatch):
 
 
 def test_getir_aralikta_sonraki_yil_atlanir_ama_sorun_degil(monkeypatch):
+    # 25.12.2026: Ocak aralığı artık yeni yılın mali döneminde getirilir (test_inceleme_1225); o dönem Luca'da YOKSA atlanır
+    import luca
+
+    def firma_sec(pg, sid, yil, ay, *a, **k):
+        if (yil, ay) == (2025, 12):
+            return "2"                              # asıl döneme dönüş
+        raise luca.DonemYok("Luca'da 01/2026 ayını içeren mali dönem bulunamadı.")
+    monkeypatch.setattr(luca, "firma_sec", firma_sec)
     r, istenen = _getir(monkeypatch, "01/01/2025", "31/12/2025", ay=12)
     assert istenen == [(date(2025, 12, 1), date(2025, 12, 31))] and not r["sorun"] and r["eksik"]
 
