@@ -1328,6 +1328,7 @@ def ae_varsayilan_xslt(fr):
 # eklenmez, "sistemde kayıtlıdır" uyarısı döner). MUHASEBE FİŞİ KESİLMEZ. Yalnız dört GİB e-Belge türü (AE_BELGE_TURLERI).
 # Tarih aralığı ekrandaki pencere yerine ekranın `indirTarih` değişkeniyle verilir; Luca 31 günden uzun aralığı reddeder.
 _AE_GETIR_ISLEVLER = ("indir", "fatura_kaydet", "gib_ebelge_alis")
+AYNI_HATA_ESIGI = 5                                 # kaydetme aşamasında art arda aynı hatayı veren belge sayısı (ae_getir)
 
 
 def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
@@ -1345,7 +1346,10 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
         const gun = (t) => { const x = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(t || ''); return x ? x[3] + x[2] + x[1] : ''; };
         const basG = gun(bas), bitG = gun(bit);
         const d = {kimlik: String(Date.now()) + Math.random().toString(16).slice(2, 8), bitti: false, adim: 0, bulunan: null,
-                   kaydedilen: 0, kayitli: 0, hata: 0, bos_gun: 0, hatalar: [], kesildi: false, son: ''};
+                   kaydedilen: 0, kayitli: 0, hata: 0, bos_gun: 0, hatalar: [], kesildi: false, son: '',
+                   ayni_hata: 0, hata_norm: '', son_hata: ''};
+        // art arda AYNI hata (belge no / ETTN / adres / sayı içeren sözcükler atılarak karşılaştırılır); kayıt olunca sıfırlanır
+        const hataNorm = (m) => temiz(m).replace(/\\S*[\\d\\/]\\S*/g, '#').replace(/\\s+/g, ' ');
         window.__kdvGetir = d;
         const asilBoard = Luca.board, asilTarih = (typeof indirTarih === 'undefined') ? null : indirTarih;
         const geri = () => { if (Luca.board === sarili) Luca.board = asilBoard; try { indirTarih = asilTarih; } catch (e) {} };
@@ -1358,15 +1362,20 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
                     const ok = s.match(/\\[OK\\]\\s*(\\d+)\\s*adet/);
                     if (ok) d.bulunan = parseInt(ok[1], 10);
                     if (s.indexOf('İşlem kesildi') >= 0) d.kesildi = true;
-                    if (t === 'success' && !ok) { if (/kaydedildi/i.test(s)) d.kaydedilen++; }
-                    else if (t === 'warning') { if (/kayıtlı/i.test(s)) d.kayitli++; }
+                    if (t === 'success' && !ok) { if (/kaydedildi/i.test(s)) { d.kaydedilen++; d.ayni_hata = 0; } }
+                    else if (t === 'warning') { if (/kayıtlı/i.test(s)) { d.kayitli++; d.ayni_hata = 0; } }
                     else if (t === 'error') {
                         // Ekranın gün gün döngüsü bitiş gününden bir SONRAKİ günü de sorguluyor; aralık dışındaki günün hatası sayılmaz
                         const sg = /Sorgulama Tarihi/i.test(s) ? gun(s) : '';
                         // boş gün: "aralığında fatura bulunamadı" / e-arşivde "aralığında … E-Arşiv Fatura bulunmamaktadır" (11.12.2026)
                         // e-SMM: "… adına E-Serbest Meslek Makbuzu bulunmamaktadır" (12.12.2026); desenler AE_BOS_GUN_DESENLERI
                         if (bosGun.some(r => r.test(s)) || (sg && (sg < basG || sg > bitG))) d.bos_gun++;
-                        else { d.hata++; if (d.hatalar.length < 5) d.hatalar.push(temiz(s)); }
+                        else {
+                            d.hata++; if (d.hatalar.length < 5) d.hatalar.push(temiz(s));
+                            const hn = hataNorm(s);
+                            d.ayni_hata = (hn === d.hata_norm) ? d.ayni_hata + 1 : 1;
+                            d.hata_norm = hn; d.son_hata = temiz(s);
+                        }
                     }
                 }
             } catch (e) {}
@@ -1395,7 +1404,8 @@ def ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit):
 
 
 def ae_getir_durum(fr, kimlik, tur, sirket_id, donem_id):
-    """Süren getirmenin durumu: {bitti, adim, bulunan, kaydedilen, kayitli, hata, bos_gun, hatalar, kesildi, son} ya da
+    """Süren getirmenin durumu: {bitti, adim, bulunan, kaydedilen, kayitli, hata, bos_gun, hatalar, kesildi, son, ayni_hata,
+    son_hata} ya da
     {kayip: True} (ekran yenilenmiş / başka çalıştırma) / {degisti: True} (firma, dönem ya da ekran değişmiş)."""
     try:
         return fr.evaluate("""([kimlik, tur, sirket, donem]) => {
@@ -1404,7 +1414,8 @@ def ae_getir_durum(fr, kimlik, tur, sirket_id, donem_id):
             let degisti = false;
             try { degisti = String(menu_tur) !== tur || String(session('SIRKET_ID')) !== sirket || String(session('DONEM_ID')) !== donem; } catch (e) { degisti = true; }
             return {bitti: d.bitti, adim: d.adim, bulunan: d.bulunan, kaydedilen: d.kaydedilen, kayitli: d.kayitli, hata: d.hata,
-                    bos_gun: d.bos_gun, hatalar: d.hatalar.slice(), kesildi: d.kesildi, son: d.son, degisti: degisti};
+                    bos_gun: d.bos_gun, hatalar: d.hatalar.slice(), kesildi: d.kesildi, son: d.son, degisti: degisti,
+                    ayni_hata: d.ayni_hata || 0, son_hata: d.son_hata || ''};
         }""", [kimlik, tur, str(sirket_id), str(donem_id)])
     except Exception:
         return {"kayip": True}
@@ -1425,10 +1436,16 @@ def ae_getir_kes(pg, fr):
 
 def ae_getir(pg, fr, tur, sirket_id, donem_id, bas, bit, gunluk, iptal=lambda: False, durgun_sn=300, toplam_sn=2700, ad=""):
     """bas–bit aralığı için 'GİB'den Getir' yapar ve bitmesini bekler. Döner: {tamam, kaydedilen, kayitli, bulunan, hata, hatalar, not}.
-    İptal istenirse zincir kesilir ve Iptal yükseltilir. tamam=False ise 'not' nedeni söyler (kısmi kayıt olmuş olabilir)."""
+    İptal istenirse zincir kesilir ve Iptal yükseltilir. tamam=False ise 'not' nedeni söyler (kısmi kayıt olmuş olabilir).
+    Süre/durgunluk nedeniyle kesilen getirmede dönüşte "kesildi_sure": True (çağıran sonucu saklar, yeniden başlatmaz).
+    Kaydetme aşamasında (belge sayısı belli olduktan sonra) ilerleme = kaydedilen + zaten kayıtlı sayısıdır (25.12.2026): Luca
+    GİB'den indiremediği her belge için hata mesajı basıp zinciri sürdürdüğünden mesaj sayısı ilerleme SAYILMAZ; durgun_sn boyunca
+    hiçbir belge kaydedilmez ve art arda en az AYNI_HATA_ESIGI belge aynı hatayı verirse (GİB servisi yanıt vermiyor) zincir kesilir.
+    24.12.2026: bir firmanın giden e-arşivinde 129 belgenin hiçbiri kaydedilemeden 45 dk beklendi."""
     kimlik = ae_getir_baslat(fr, tur, sirket_id, donem_id, bas, bit)
     basla = son_degisim = time.time()
     son_adim, son_gunluk = -1, time.time()
+    yarar, son_yarar = None, None                   # kaydetme aşaması: kaydedilen + kayıtlı toplamı ve son değiştiği an
     d = {}
     while True:
         time.sleep(2)
@@ -1445,16 +1462,28 @@ def ae_getir(pg, fr, tur, sirket_id, donem_id, bas, bit, gunluk, iptal=lambda: F
             break
         if d["adim"] != son_adim:
             son_adim, son_degisim = d["adim"], simdi
+        if d.get("bulunan") is not None and d["kaydedilen"] + d["kayitli"] != yarar:
+            yarar, son_yarar = d["kaydedilen"] + d["kayitli"], simdi
         if simdi - son_gunluk >= 30:
             son_gunluk = simdi
             gunluk(f"  {ad}GİB'den getiriliyor ({bas:%d.%m}–{bit:%d.%m.%Y}): {d['kaydedilen']} yeni, {d['kayitli']} zaten kayıtlı"
-                   + (f", {d['bulunan']} belge bulundu" if d.get("bulunan") is not None else " (GİB sorgulanıyor)") + "…")
-        if simdi - son_degisim > durgun_sn or simdi - basla > toplam_sn:
+                   + (f", {d['bulunan']} belge bulundu" if d.get("bulunan") is not None else " (GİB sorgulanıyor)")
+                   + (f", {d['hata']} hata" if d.get("hata") else "") + "…")
+        ayni_hata = d.get("ayni_hata") or 0
+        kayit_yok = son_yarar is not None and simdi - son_yarar > durgun_sn and ayni_hata >= AYNI_HATA_ESIGI
+        if simdi - son_degisim > durgun_sn or simdi - basla > toplam_sn or kayit_yok:
             ae_getir_kes(pg, fr)
-            neden = f"{durgun_sn // 60} dk ilerleme olmadı" if simdi - son_degisim > durgun_sn else f"{toplam_sn // 60} dk içinde bitmedi"
+            if simdi - son_degisim > durgun_sn:
+                neden = f"{durgun_sn // 60} dk ilerleme olmadı"
+            elif kayit_yok:
+                neden = f"{durgun_sn // 60} dk'dır hiçbir belge kaydedemedi (art arda {ayni_hata} belge aynı hatayı verdi)"
+            else:
+                neden = f"{toplam_sn // 60} dk içinde bitmedi"
+            son_hata = str(d.get("son_hata") or "").strip()
             return {"tamam": False, "kaydedilen": d.get("kaydedilen", 0), "kayitli": d.get("kayitli", 0), "bulunan": d.get("bulunan"),
-                    "hata": d.get("hata", 0), "hatalar": d.get("hatalar") or [],
-                    "not": f"Luca 'GİB'den Getir' {neden}; işlem kesildi (kısmi kayıt olmuş olabilir)."}
+                    "hata": d.get("hata", 0), "hatalar": d.get("hatalar") or [], "kesildi_sure": True,
+                    "not": f"Luca 'GİB'den Getir' {neden}; işlem kesildi (kısmi kayıt olmuş olabilir)."
+                           + (f" {d.get('hata', 0)} belge hata verdi; son hata: {son_hata[:160]}" if son_hata else "")}
     sonuc = {"tamam": True, "kaydedilen": d["kaydedilen"], "kayitli": d["kayitli"], "bulunan": d.get("bulunan"), "hata": d["hata"],
              "hatalar": d.get("hatalar") or [], "not": ""}
     if d.get("bulunan") is None and d.get("bos_gun") and not d["hata"] and not d.get("kesildi"):

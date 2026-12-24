@@ -1562,6 +1562,7 @@ class Isci:
             return {**e[1], "onbellek": True}
         araliklar, notlar = luca_sorgu.getir_araliklari(ay, yil, son_gun)      # e-SMM: son_gun=10 (12.12.2026)
         yapilan, sorun, yeni, kayitli = [], False, 0, 0
+        sure_kesti = False                          # getirme başladı ama süre/durgunluk nedeniyle kesildi (luca.ae_getir "kesildi_sure")
         baska_donem = False                         # sonraki ay aralığı için başka mali döneme geçildi: çıkışta asıl döneme dönülür
         yayiliyor = True                            # try bloğundan istisna (İptal vb.) yayılıyor mu
 
@@ -1625,6 +1626,7 @@ class Isci:
                     yapilan.append(f"{bas:%d.%m}–{bit:%d.%m.%Y}")
                 else:
                     notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y}: " + r["not"])
+                    sure_kesti = sure_kesti or bool(r.get("kesildi_sure"))
                     if bas.month == ay:             # beyan ayının kendisi tam getirilemedi: liste eksik olabilir
                         sorun = True
                     break
@@ -1646,8 +1648,12 @@ class Isci:
         sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun, "eksik": len(yapilan) < len(araliklar),
                  "yeni": yeni}
         self._log(f"  {ad}: " + (sonuc["not"] or "GİB'den getirilecek aralık yok."))
-        if yapilan or yeni or kayitli or not sorun:  # hiç başlamamış getirme (ekran/firma hatası) saklanmaz: otomatik tekrar yeniden
-            onbellek[k] = (time.time(), sonuc)       # dener; kısmen yapılmış getirme saklanır (üst üste getirme olmasın) (21.12.2026)
+        # Hiç başlamamış getirme (ekran/firma hatası, GİB'in hemen dönen hatası) saklanmaz: otomatik tekrar yeniden dener; kısmen
+        # yapılmış getirme saklanır (üst üste getirme olmasın) (21.12.2026). Süre/durgunluk nedeniyle kesilen getirme hiç belge
+        # kaydetmemiş olsa da saklanır (25.12.2026): aynı koşuda öbür sorgu/şerit aynı beklemeyi yeniden yaşamasın (24.12.2026:
+        # bir firmada AE satış 45 dk + giden e-arşiv 45 dk). Kesilme Luca oturumunun düşmesindense saklanmaz.
+        if yapilan or yeni or kayitli or not sorun or (sure_kesti and self._luca_kontrol()):
+            onbellek[k] = (time.time(), sonuc)
         if baska_donem:
             # Çağıranlar donem_id ile sürer (liste, belge ekranı, yazma): asıl döneme dönülmeden çıkılmaz. Dönülemezse hata ÇAĞIRANA
             # çıkar (oturum düştüyse çağıran LucaOturumYok'a çevirir). Sonuç önce önbelleğe yazıldı: yapılan getirme yeniden başlamaz.
