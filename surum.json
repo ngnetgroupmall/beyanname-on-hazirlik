@@ -1,5 +1,5 @@
 {
-  "surum": "2026.12.26.1",
+  "surum": "2026.12.26.2",
   "paket_en_az": 1,
   "dosyalar": {
     "ayar.py": "37b6a84280b13db0ba1382d5839e0e3c52500960ffcd43d75d492a6f5f7b4143",
@@ -22,7 +22,7 @@
     "logo_veri.py": "10ca632f2952864a59579714baa4c12b3538446e20f617d4180b8aefc18bcf7e",
     "luca.py": "5a067866d4c2a374937b9137f8f56618d098442e1fc3fd2a8a8965e29270177d",
     "luca_havuz.py": "2ebcc89026d68887380e6a6fb5dfdf32dade7e21987dc6831cd711a9527640a6",
-    "luca_islem.py": "9f37fce1f2490d9501ba450226c9eccc3646680d94ceaec661640f07edbf6408",
+    "luca_islem.py": "8a2e1792ebd8d86f1320fba5ad2b3a90de9eac31f0f96dca4530fa8817e44124",
     "luca_kasasi.py": "474faa258c93478e628bbc7608a6d3bc0fa7a91c43fa92111ed7796cfbaac2c4",
     "luca_sorgu.py": "9c9c7aa43259c24129fe8569d6f63174c5a08ba129aa47f9a7d271b72c27f6e8",
     "mihsap.py": "dfadcbd1f343f98fb2898ef25489f0c141384221398111485ac835d575cd0611",

@@ -179,7 +179,26 @@ class Baglam:
         son = time.time() + sn
         while time.time() < son:
             self._iptal_bak()
-            time.sleep(min(0.25, max(0, son - time.time())))
+            dilim = min(0.25, max(0, son - time.time()))
+            # Playwright'ın kendi beklemesi: time.sleep istek süzgecini (ctx.route) de durdurur, sayfanın o sırada başlattığı istek
+            # sunucuya gitmeden bekler (26.12.2026: KDV1 GİB sorguları "3 saniye içinde cevap vermedi" sanılıyordu)
+            self._sayfa_bekle(dilim)
+
+    def _sayfa_bekle(self, dilim):
+        """Açık bir sayfada bekler. Hata fırlatmaz: gönderim/onaydan hemen sonraki bekleme kesilirse iş 'yapılmadı' sanılıp yinelenebilir."""
+        son = time.time() + dilim
+        try:
+            sayfa = next((s for s in [self.pg] + self.sayfalar() if not s.is_closed()), None)
+            if sayfa is not None:
+                sayfa.wait_for_timeout(dilim * 1000)
+        except Exception as e:
+            if not getattr(self, "_bekle_uyarildi", False):
+                self._bekle_uyarildi = True
+                try:
+                    self.gunluk(f"bekleme sırasında sayfa hatası: {type(e).__name__}: {str(e)[:150]}")
+                except Exception:
+                    pass
+        time.sleep(max(0, son - time.time()))            # açık sayfa yoksa / hata olduysa süre yine dolar
 
     def dosya_yaz(self, ad, bayt):
         ad = re.sub(r"[^0-9A-Za-z_.-]", "_", str(ad))[:80] or "dosya"
