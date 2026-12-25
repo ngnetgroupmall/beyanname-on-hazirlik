@@ -45,6 +45,10 @@ ANAHTARLAR = {k for k, _ in SORGULAR}
 AD = dict(SORGULAR)
 BIRIM = {"mihsap_satis": "belge", "mihsap_alis": "belge", "mihsap_ent": "fatura"}
 E_BELGE = {"E_FATURA", "EARSIV_FATURA"}
+# Mihsap'ın tanıtım/duyuru penceresi (25.12.2026: "E-tebligat ve beyanname takibi artık Mihsap'ta"): ekranı örtüp tıklamaları engelliyor.
+# Yalnız bu pencere, yalnız × düğmesiyle kapatılır; başka pencereye (onay, MFA, firma seçimi) dokunulmaz.
+DUYURU = ".ant-modal-wrap:has(.ant-modal.bt-live-popup)"
+DUYURU_KAPAT = "button.bt-live-popup__close"
 
 
 class MihsapHatasi(Exception):
@@ -129,6 +133,49 @@ def giris(pg, kullanici, sifre):
     raise MihsapGirisHatasi("Mihsap girişi kabul edilmedi" + (f": {uyari}" if uyari else " (kullanıcı adı/şifre ya da ek doğrulama)"))
 
 
+def duyuru_kapat(pg):
+    """Görünen duyuru penceresini × ile kapatır ve kaybolmasını bekler. -> kapatıldı mı (yoksa / kapanmadıysa False)."""
+    try:
+        d = pg.locator(DUYURU).filter(visible=True).first
+        if not d.count():
+            return False
+        d.locator(DUYURU_KAPAT).dispatch_event("click", timeout=5000)      # click() olsaydı DuyuruBekcisi araya girip ikinci kez basardı
+        d.wait_for(state="hidden", timeout=5000)
+        return True
+    except Exception:
+        return False
+
+
+class DuyuruBekcisi:
+    """Duyuru sayfa açıldıktan sonra da (gecikmeli) çıkabilir: with bloğu boyunca bir tıklamanın önüne geçtiği anda × ile kapatılır."""
+
+    def __init__(self, pg):
+        self.pg, self.yer = pg, pg.locator(DUYURU).filter(visible=True).first
+
+    def __enter__(self):
+        self.pg.add_locator_handler(self.yer, lambda d: d.locator(DUYURU_KAPAT).dispatch_event("click", timeout=5000))
+        return self
+
+    def __exit__(self, *a):
+        try:
+            self.pg.remove_locator_handler(self.yer)
+        except Exception:
+            pass
+        return False
+
+
+def _acik_pencere(pg):
+    """Ekranı örten pencerenin başlığı ('' pencere yoksa): zaman aşımı mesajında neden görünsün. İçeriği (firma bilgisi) yazılmaz."""
+    try:
+        w = pg.locator(".ant-modal-wrap").filter(visible=True).first
+        if not w.count():
+            return ""
+        b = w.locator(".ant-modal-title, .ant-modal-confirm-title, h1, h2, h3").first
+        return (" ".join(b.inner_text(timeout=2000).split())[:80] if b.count() else "") or "başlıksız"
+    except Exception:
+        return ""
+
+
 class Koruma:
     """Mihsap API'sine GET dışında yalnız IZINLI_POST geçer; gerisi kesilir (salt okunur güvence). with bloğuyla kullanılır."""
 
@@ -171,7 +218,9 @@ def _yanit(pg, kosul, eylem, sure=45000):
             raise
         except Exception:
             pass
-        raise MihsapHatasi(f"Mihsap ekranı beklenen yanıtı vermedi ({type(e).__name__})") from None
+        pencere = _acik_pencere(pg)
+        raise MihsapHatasi(f"Mihsap ekranı beklenen yanıtı vermedi ({type(e).__name__})"
+                           + (f"; ekranda açık pencere var: {pencere}" if pencere else "")) from None
     if r.status in (401, 403):
         raise MihsapOturumYok(f"Mihsap oturumu yok (HTTP {r.status})")
     if r.status != 200:
@@ -544,7 +593,7 @@ def calistir(anahtar, ctx, f, ay, yil, gunluk, iptal=lambda: False):
     if not vkn:
         return emukellef.calistirilmadi(ad, "Firmanın VKN'si bulunamadı (E-Mükellef mükellef listesi)")
     pg = sayfa(ctx)
-    with Koruma(ctx, gunluk) as koruma:
+    with Koruma(ctx, gunluk) as koruma, DuyuruBekcisi(pg):
         m = mukellef_bul(pg, vkn)
         if m is None:
             return emukellef.calistirilmadi(ad, f"Mihsap'ta bu VKN ({vkn}) ile mükellef yok")

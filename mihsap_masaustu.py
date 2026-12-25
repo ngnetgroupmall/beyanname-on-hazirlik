@@ -10,8 +10,8 @@ Sonuç, uygulamanın kendi yazdığı sessionStorage önbelleğinden (TableDataA
 token okumaz, kendi API çağrısı yapmaz; entegratör kullanıcı/şifresini taşıyan yanıtlardan yalnız id/program/ad alınır.
 
 Kurallar:
-- Basılan yerler yalnız: "Mükellef listesini yenile", entegratör satırı (çift tık), sekme adları, tarih kutuları, "Sorgula" ve
-  yalnız "Tamam" düğmeli bilgi/hata kutuları. Yükle / Talimatı Kaldır / Sil / Düzenle'ye basılmaz.
+- Basılan yerler yalnız: "Mükellef listesini yenile", entegratör satırı (çift tık), sekme adları, tarih kutuları, "Sorgula",
+  Mihsap'ın duyuru penceresinin × düğmesi ve yalnız "Tamam" düğmeli bilgi/hata kutuları. Yükle / Talimatı Kaldır / Sil / Düzenle'ye basılmaz.
 - Mihsap API'sinde /api/entegrator/ altında yalnız bilinen okuma uçları geçer; gerisi (pasifEt, saveUser, yükleme…) kesilir.
 - MFA / firma seçimi gibi elle işlem isteyen pencere çıkarsa dokunulmaz, pencere kullanıcıya bırakılır.
 - Uygulama zorla kapatılmaz; portsuz açıksa yalnız kullanıcı onayıyla (ayar ya da Ayarlar menüsü) nazikçe kapatılıp portla açılır.
@@ -265,7 +265,9 @@ def _bilgi_kapat(pg):
 
 
 def _elle_pencere(pg):
-    """Bilgi kutusu dışında görünür pencere (MFA, firma seçimi…) varsa başlığı/metni, yoksa ''."""
+    """Bilgi kutusu dışında görünür pencere (MFA, firma seçimi…) varsa başlığı/metni, yoksa ''. Mihsap'ın duyuru penceresi elle işlem
+    istemez: × ile kapatılır (kapatılamazsa engel sayılır)."""
+    mihsap.duyuru_kapat(pg)
     try:
         for i in range(pg.locator(".ant-modal-wrap:visible").count()):
             w = pg.locator(".ant-modal-wrap:visible").nth(i)
@@ -529,7 +531,7 @@ def _sorgu(pg, f, vkn, ay, yil, gunluk, iptal):
     parca = _onbellek(vkn, ay, yil)
     araliklar = mihsap.ent_araliklari(ay, yil)
     sorunlar, eksik, md_engel = [], [], None
-    with _Koruma(pg, gunluk) as koruma:
+    with _Koruma(pg, gunluk) as koruma, mihsap.DuyuruBekcisi(pg):
         m = _mukellef(pg, vkn)
         if m is None:
             return emukellef.calistirilmadi(mihsap.AD["mihsap_ent"], f"Mihsap'ta bu VKN ({vkn}) ile mükellef yok")
