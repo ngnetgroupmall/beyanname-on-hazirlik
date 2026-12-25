@@ -25,6 +25,10 @@ Kullanım (python -X utf8 komut.py ...):
                                          Yüklemede, yüklendiği doğrulanan beyannameler firma klasörlerine indirilir (--indir-yok: indirme).
                                          Mükelleflere gönderim (mail/SMS) hiçbir durumda yapılmaz.
   ozetler --firma <...> --ay 10 --yil 2026    dönemin Kontrol Özeti dosyaları (hangisi tam, hangisi kısmi)
+  kontrol --firma <...> --ay 11 --yil 2026 [--yaz] [--ayrinti]
+                                         dönemin tüm kural / mutabakat kontrolleri tek adımda (yerel; ofisin scripts klasörü):
+                                         mükerrer belge, XML ↔ kebir, KDV1 ↔ kebir, binek, GÇB ↔ ihracat fişi, beyanname ↔ kayıt,
+                                         UTTS dışı akaryakıt… Çıktı yalnız ✓ olmayan satırlar; --yaz raporları 02_Raporlar'a yazar.
   gunluk [satır]                         program günlüğünün son satırları
   mihsap-masaustu durum|baslat [--yeniden]
                                          Mihsap Desktop (entegratör sorgusu mihsap_ent bundan yapılır): durum ya da bağlantı
@@ -38,7 +42,7 @@ Kullanım (python -X utf8 komut.py ...):
                                          --yazma: Luca'ya yazar (programda 'Luca yazma izni' açık olmalı); --diyalog kabul
                                          Paralel: program meşgulken de çalışır; her firma ayrı Luca oturumunda (luca_havuz.py),
                                          aynı firmaya gelen işler sırayla. --oturum ana: programın kendi oturumunda (boşalınca).
-  luca gcb --firma <..> --ay 11 --yil 2026 --aciklama "<amaç>" [--yalniz-bilgi]
+  luca gcb --firma <..> --ay 11 --yil 2026 --aciklama "<amaç>" [--yalniz-bilgi] [--dosya-sorgulari]
                                          GİB İnternet Vergi Dairesi (Mükellef Dosyası): aylık ihracat Gümrük Çıkış Beyannamesi listesi. Giriş bilgisi
                                          Luca GİB ŞİRKET ekranından okunur; GİB'in resimli doğrulama kodunu KULLANICI ekrandaki
                                          küçük pencereye yazar (program çözmez). --yalniz-bilgi: GİB'e girmeden bilgi var mı bakar
@@ -485,6 +489,17 @@ def k_indir(a):
     return _istek_birak(istek, f"verilen beyanname indirme — {kapsam} — {AYLAR[a.ay - 1]} {a.yil}", a.bekle)
 
 
+def k_fatura_cek(a):
+    """Günlük artımlı fatura çekme (25.12.2026): firmaların faturaları, her kaynağın son çekilen gününden bugüne çekilir
+    (E-Mükellef'te GİB sorgusu + aktarım + eksik XML, Luca'da GİB'den Getir). Sonuç dosyası / Kontrol Özeti yazmaz."""
+    idler, hata = _firma_idleri(a.firma)
+    if hata:
+        yaz(hata)
+        return 2
+    kapsam = "sık kullanılan firmalar" if idler == "sik" else f"{len(idler)} firma"
+    return _istek_birak({"tur": "fatura_cek", "firmalar": idler}, f"günlük artımlı fatura çekme — {kapsam}", a.bekle)
+
+
 def k_giris_cikis(a):
     """SGK işe giriş / işten çıkış bildirgeleri: programdaki TÜM mükellefler, tek liste isteği (tek firma için: calistir --sorgu
     sgk_giris_cikis). PDF + aylık Excel klasörü tanımlı firmalara; tüm mükelleflerin listesi _Genel altında toplu Excel."""
@@ -545,6 +560,8 @@ def k_luca(a):
             yaz("gcb yalnız okuma kipinde, robotsuz çalışır.")
             return 2
         istek["yalniz_bilgi"] = bool(getattr(a, "yalniz_bilgi", False))
+        if getattr(a, "dosya_sorgulari", False):      # aynı girişle Mükellef Dosyası'nın Beyannameler, Tahsilat ve Ekstre sorguları
+            istek["param"] = {**(istek.get("param") if isinstance(istek.get("param"), dict) else {}), "dosya": True}
     if a.islem == "js":
         kod = Path(a.kod_dosya).read_text(encoding="utf-8") if a.kod_dosya else a.kod
         if not kod:
@@ -673,6 +690,54 @@ def k_ozetler(a):
     return 0
 
 
+KONTROL_BETIGI = Path(__file__).resolve().parent.parent / "scripts" / "kapanis_kontrol.py"
+
+
+def k_kontrol(a):
+    """Dönemin tüm kural / mutabakat kontrollerini tek adımda çalıştırır (yerel: programa istek göndermez, Luca / GİB'e gitmez).
+    Kontroller ofisin scripts klasöründedir (kapanis_kontrol.py: mükerrer belge, XML ↔ kebir, KDV1 ↔ kebir, binek, GÇB ↔ ihracat,
+    beyanname ↔ kayıt, UTTS dışı akaryakıt, mizan uyarıları…); klasör yoksa (program başka ofise dağıtılmışsa) çalışmaz."""
+    import subprocess
+    kayit, hata = firma_bul(a.firma)
+    if hata:
+        yaz(hata)
+        return 2
+    if not kayit.get("klasor"):
+        yaz("Firmanın klasörü tanımlı değil; kontrol dönem klasöründeki dosyalarla çalışır.")
+        return 2
+    donem = FIRMALAR / str(kayit["klasor"]) / "KDV" / f"{a.yil}-{a.ay:02d}"
+    if not donem.is_dir():
+        yaz(f"Dönem klasörü yok: {donem}")
+        return 1
+    if not KONTROL_BETIGI.is_file():
+        yaz(f"Kontrol betikleri bu bilgisayarda yok: {KONTROL_BETIGI}")
+        return 2
+    komut = [sys.executable, "-I", "-X", "utf8", str(KONTROL_BETIGI), str(donem)] + (["--yaz"] if a.yaz else []) + (["--hizli"] if a.hizli else [])
+    try:
+        r = subprocess.run(komut, cwd=str(KONTROL_BETIGI.parent), stdin=subprocess.DEVNULL, capture_output=True, timeout=a.zaman_asimi)
+    except subprocess.TimeoutExpired:
+        yaz(f"Kontrol {a.zaman_asimi} sn içinde bitmedi.")
+        return 1
+    metin = r.stdout.decode("utf-8", errors="replace")
+    if not a.ayrinti:                                # özet: yalnız ✓ olmayan satırlar (tamamı --yaz ile 02_Raporlar'da)
+        satirlar, ok = [], 0
+        for s in metin.splitlines():
+            h = [x.strip() for x in s.split("|")]
+            if s.startswith("|") and len(h) > 3 and h[2] == "✓":
+                ok += 1
+                continue
+            if not s.startswith("TAKIP:"):
+                satirlar.append(s)
+        metin = "\n".join(satirlar) + f"\n({ok} satır ✓ — tam liste için --ayrinti)"
+    yaz(metin.strip())
+    hata_metni = "\n".join(s for s in r.stderr.decode("utf-8", errors="replace").splitlines() if "Warning" not in s and not s.startswith("  warn"))
+    if hata_metni.strip():
+        yaz("HATA ÇIKTISI:\n" + hata_metni.strip()[-2000:])
+    yaz({0: "SONUÇ: engel yok.", 1: "SONUÇ: ✗ var (düzeltilmeli).", 2: "SONUÇ: ? / yapılmadı var (incelenmeli)."}.get(r.returncode, f"SONUÇ: çıkış {r.returncode}")
+        + (f" Raporlar: {donem / '02_Raporlar'}" if a.yaz else " (dosya yazılmadı; raporları kaydetmek için --yaz)"))
+    return r.returncode
+
+
 def k_gunluk(a):
     try:
         satirlar = (VERI / "gunluk.txt").read_text(encoding="utf-8", errors="replace").splitlines()
@@ -732,6 +797,15 @@ def main(argv=None):
             x.add_argument("--pdf", action="store_true")
             x.add_argument("--bekle", type=int, default=7200)       # AE öncesi GİB'den Getir yön başına 20 dk sürebilir
         x.set_defaults(f=f)
+    x = alt.add_parser("kontrol", help="dönemin tüm kural / mutabakat kontrolleri tek adımda (yerel; scripts\\kapanis_kontrol.py)")
+    x.add_argument("--firma", required=True)
+    x.add_argument("--ay", type=int, required=True)
+    x.add_argument("--yil", type=int, required=True)
+    x.add_argument("--yaz", action="store_true", help="raporları 02_Raporlar'a yaz (Kapanis Kontrol + her kontrolün ayrıntı MD'si)")
+    x.add_argument("--hizli", action="store_true", help="yalnız kapanış maddeleri (zorunlu kontroller atlanır)")
+    x.add_argument("--ayrinti", action="store_true", help="✓ satırları dahil tüm çıktı")
+    x.add_argument("--zaman-asimi", type=int, default=900)
+    x.set_defaults(f=k_kontrol)
     for ad, f in (("toplu", k_toplu), ("indir", k_indir)):
         x = alt.add_parser(ad)
         x.add_argument("--ay", type=int, required=True)
@@ -744,6 +818,10 @@ def main(argv=None):
             x.add_argument("--pdf", action="store_true")
         x.add_argument("--bekle", type=int, default=4 * 3600)
         x.set_defaults(f=f)
+    x = alt.add_parser("fatura-cek", help="günlük artımlı fatura çekme: son çekilen günden bugüne (E-Mükellef + Luca GİB'den Getir)")
+    x.add_argument("--firma", nargs="+", help="kısa ad / klasör / E-Mükellef no; verilmezse sık kullanılan firmalar")
+    x.add_argument("--bekle", type=int, default=4 * 3600)
+    x.set_defaults(f=k_fatura_cek)
     x = alt.add_parser("giris-cikis", help="SGK işe giriş / çıkış bildirgeleri, tüm mükellefler (tek firma: calistir --sorgu sgk_giris_cikis)")
     x.add_argument("--ay", type=int, required=True)
     x.add_argument("--yil", type=int, required=True)
@@ -762,6 +840,8 @@ def main(argv=None):
                    help="gcb: GİB İnternet Vergi Dairesi > Mükellef Dosyası'ndan aylık ihracat Gümrük Çıkış Beyannamesi listesi (giriş bilgisi Luca GİB ŞİRKET "
                         "ekranından okunur; GİB'in resimli doğrulama kodunu KULLANICI ekrandaki küçük pencereye yazar)")
     x.add_argument("--yalniz-bilgi", action="store_true", help="gcb: yalnız Luca'da GİB bilgisi kayıtlı mı diye bakar (GİB'e girmez)")
+    x.add_argument("--dosya-sorgulari", action="store_true",
+                   help="gcb: aynı girişle Mükellef Dosyası'nın Beyannameler, Tahsilat ve Ekstre sorgularını da çeker (01_Kaynaklar\\GIB)")
     x.add_argument("--firma")
     x.add_argument("--ay", type=int, choices=range(1, 13))
     x.add_argument("--yil", type=int)

@@ -2,6 +2,7 @@
 """gib.py: Luca'dan GİB bilgisi okuma, Dijital VD girişi, İnternet VD'ye geçiş ve GÇB listesi — gizlilik ve 'şifre hatasında yeniden
 deneme yok' kuralları."""
 import json
+import re
 from datetime import date
 
 import pytest
@@ -324,7 +325,7 @@ def test_gcb_sorgusu_yalniz_okur():
     """İnternet VD'ye yalnız liste sorgusu gider; başka dispatch komutu / form gönderimi yoktur."""
     assert gib._GCB_JS.count("cmd:") == 1 and "gumrukSorgulaSorgu" in gib._GCB_JS
     kaynak = open(gib.__file__, encoding="utf-8").read()
-    assert kaynak.count("/intvrg_server/dispatch") == 1
+    assert kaynak.count("/intvrg_server/dispatch") == 2      # GÇB sorgusu + Mükellef Dosyası sorguları (yalnız DOSYA_KOMUTLARI)
 
 
 # ---------------------------------------------------------------- firma klasörüne kayıt
@@ -406,3 +407,119 @@ def test_gcb_kalici_hatada_yinelemez_ve_cikis_yapar(monkeypatch, firma_kok):
     with pytest.raises(gib.GibHatasi, match="Yetkiniz yok"):
         gib.gcb(b, {"ay": 11, "yil": 2026, "vkn": "1234567890"})
     assert sayac == [1] and b.notlar[-1] == "çıkış" and "GİB: İnternet VD sayfası: Mükellef İşlemleri" in b.notlar
+
+
+# ---------------------------------------------------------------- Mükellef Dosyası: Beyannameler, Tahsilat, Ekstre
+class _Dosya:
+    """cmd -> yanıt ("data" içeriği ya da hata sözlüğü); gönderilen her isteği kaydeder."""
+    def __init__(self, yanitlar):
+        self.yanitlar, self.istekler = yanitlar, []
+
+    def evaluate(self, kod, arg=None):
+        assert "/intvrg_server/dispatch" in kod and "p.cmd" in kod
+        self.istekler.append(arg)
+        y = self.yanitlar.get(arg["cmd"], [])
+        y = y(arg["jp"]) if callable(y) else y
+        return {"durum": "tamam", "veri": y if isinstance(y, dict) and ("error" in y) else {"data": y, "metadata": {}}}
+
+
+def _dosya_yanitlari():
+    return {
+        "sicilIslemleri_loadBagliVD": [{"vdKodu": "099001", "faalKodu": 2}, {"vdKodu": "099002", "faalKodu": 1}],
+        "sicilIslemleri_loadVergiMukellefiyetleri": [{"vergiAdi": "Hepsi", "vergiKodu": "hepsi"}, {"vergiAdi": "KDV GERCEK", "vergiKodu": "0015"}],
+        "beyannameIslemleri_beyannameSorgulaSorgu": {"beyanname": {"beyanname": [
+            {"kaynak": "internet", "aciklama": "", "beyanname_turu": "MUHSGK_22", "beyoid": "gizli-oid-1", "donem": "202611202611"},
+            {"kaynak": "internet", "aciklama": "", "beyanname_turu": "KDV1_45", "beyoid": "gizli-oid-2", "donem": "202610202610"}]},
+            "donem": "202609202611"},
+        "tahsilatIslemleri_thsSorgula": {"tahsilatlar": [
+            {"odemetarihi": "18.12.2026", "vergidonem": "10/2026-10/2026", "tahsilatoid": "oid-b", "thsfisno": "F2", "thkfisno": "T2",
+             "vergikodu": "0015 - KDV GERCEK"}, {"ths": "d 0015 - KDV GERCEK"},
+            {"odemetarihi": "17.11.2026", "vergidonem": "10/2026-10/2026", "tahsilatoid": "oid-a", "thsfisno": "F1", "thkfisno": "T1",
+             "vergikodu": "0003 - G.STOPAJ"}, {"ths": "d 0003 - G.STOPAJ"}]},
+        "tahsilatIslemleri_thsSatirSorgula": lambda jp: {"ths": [
+            {"taksitno": "1", "thsodenen": "791.00", "detayvergikodu": "1048 - 5035SKDAMGAV", "thsgzammi": "16.88", "thskesinlesengz": "0.00"},
+            {"toplamgzammi": "16.88", "toplamodenen": "791.00", "toplamkesinlesengz": "0.00"}]} if jp["tahsilatOid"] == "oid-b" else
+            {"error": "1", "messages": [{"text": "Sistem hatası"}]},
+        "ekstreIslemleri_ekstreSonuc": {"bastarih": "20261122", "bittarih": "20261222", "ekstreler": [
+            {"ekstre": {"vergituru": "0015", "aciklama": "BANKA", "fisnumarasi": "E2", "tarih": "18/12/2026", "fisturu": "THS",
+                        "vergilendirmedonemi": "10/2026-10/2026", "miktar": "807.88"}},
+            {"ekstre": {"vergituru": "0015", "aciklama": "", "fisnumarasi": "E1", "tarih": "25/11/2026", "fisturu": "THK",
+                        "vergilendirmedonemi": "10/2026-10/2026", "miktar": "791.00"}}]},
+    }
+
+
+def test_mukellef_dosyasi_uc_sorgu_faal_daire_ve_tutarlar():
+    ivd, notlar = _Dosya(_dosya_yanitlari()), []
+    s = gib.mukellef_dosyasi(ivd, "1234567890", 2026, 11, notlar.append, bugun=date(2026, 12, 22))
+    assert [x["sorgu"].rsplit(" - ", 1)[-1] for x in s] == ["Beyannameler", "Tahsilatlar", "Ekstre"] and all(x["durum"] == "veri" for x in s)
+    assert s[0]["satirlar"] == [["KDV1", "10/2026-10/2026", "", "internet"], ["MUHSGK", "11/2026-11/2026", "", "internet"]]
+    assert "gizli-oid" not in json.dumps(s, ensure_ascii=False)                    # beyanname kimliği saklanmaz
+    ths = s[1]["satirlar"]                                                         # ödeme tarihi sırası; yalnız faal daire (099002)
+    assert [r[:4] for r in ths] == [["099002", "0003 - G.STOPAJ", "10/2026-10/2026", "17.11.2026"],
+                                    ["099002", "0015 - KDV GERCEK", "10/2026-10/2026", "18.12.2026"]]
+    assert ths[1][4:6] == [791.0, 16.88] and "1048" in ths[1][8] and ths[0][4] is None and "tutar alınamadı" in ths[0][8]
+    assert s[2]["satirlar"][0] == ["099002", "0015 - KDV GERCEK", "10/2026-10/2026", "25.11.2026", "THK", 791.0, "E1", ""]
+    assert s[2]["mesaj"].startswith("22.11.2026–22.12.2026")
+    jp = {x["cmd"]: x["jp"] for x in ivd.istekler}
+    assert jp["beyannameIslemleri_beyannameSorgulaSorgu"] == {"vkn": {"vkn": "1234567890"}, "basDonem": {"ay": "09", "yil": "2026"},
+                                                             "bitDonem": {"ay": "11", "yil": "2026"}}
+    assert jp["tahsilatIslemleri_thsSorgula"] == {"vkn": "1234567890", "vd": "099002", "vergiKodu": "hepsi", "basAy": "09", "basYil": "2026",
+                                                 "bitAy": "12", "bitYil": "2026"}
+    assert {x["cmd"] for x in ivd.istekler} <= gib.DOSYA_KOMUTLARI and len(notlar) == 3
+
+
+def test_mukellef_dosyasi_yil_basi_ve_bir_sorgunun_hatasi_otekileri_durdurmaz():
+    y = _dosya_yanitlari()
+    y["beyannameIslemleri_beyannameSorgulaSorgu"] = []                             # kayıt yokken boş liste gelir
+    y["tahsilatIslemleri_thsSorgula"] = {"error": "1", "messages": [{"text": "Oturum zamanaşımına uğradı"}]}
+    y["ekstreIslemleri_ekstreSonuc"] = {"error": "1", "messages": [{"text": "Ekstre bilgisi bulunamadı."}]}
+    ivd = _Dosya(y)
+    s = gib.mukellef_dosyasi(ivd, "1234567890", 2027, 1, bugun=date(2027, 1, 5))
+    assert [x["durum"] for x in s] == ["kayit_yok", "hata", "kayit_yok"] and "zamanaşımı" in s[1]["mesaj"]
+    assert ivd.istekler[0]["jp"]["basDonem"] == {"ay": "11", "yil": "2026"}         # iki ay geri: yıl sınırını geçer
+
+
+def test_dosya_sorgusu_yalniz_izinli_komutlar():
+    ivd = _Dosya({})
+    with pytest.raises(gib.GibHatasi, match="izin verilmeyen"):
+        gib._dosya_sorgu(ivd, "odemeIslemleri_odemeYap", {}, "Ödeme")
+    assert ivd.istekler == []
+    assert all(re.search(r"load|Sorgu|Sonuc", k) for k in gib.DOSYA_KOMUTLARI)       # yalnız okuma komutları
+    with pytest.raises(gib.GibHatasi, match="kimlik"):
+        gib.beyanname_listesi(ivd, "", (2026, 10), (2026, 11))
+
+
+def test_dosya_kaydet_donem_klasorune_yazar_ve_ayni_icerigi_yinelemez(firma_kok):
+    s = gib.mukellef_dosyasi(_Dosya(_dosya_yanitlari()), "1234567890", 2026, 11, bugun=date(2026, 12, 22))
+    notlar = []
+    yol = gib.dosya_kaydet(4242421, 2026, 11, s, notlar.append)
+    assert yol.endswith(".xlsx") and "GIB Mukellef Dosyasi" in yol and "01_Kaynaklar" in yol and "GIB" in yol
+    veri = json.loads(open(yol[:-5] + ".json", encoding="utf-8").read())
+    assert [x["sorgu"] for x in veri["sonuclar"]] == [x["sorgu"] for x in s] and veri["ay"] == 11
+    import openpyxl
+    wb = openpyxl.load_workbook(yol)
+    assert wb.sheetnames == ["Beyannameler", "Tahsilatlar", "Ekstre"] and wb["Tahsilatlar"]["E6"].value == 791
+    assert gib.dosya_kaydet(4242421, 2026, 11, s, notlar.append) == yol and "yeniden yazılmadı" in notlar[-1]
+    assert gib.dosya_kaydet(999, 2026, 11, s, notlar.append) is None
+
+
+def test_gcb_dosya_parametresiyle_ayni_giriste_dosya_sorgulari(monkeypatch, firma_kok):
+    ctx, d = _Baglam(), _Dosya(_dosya_yanitlari())
+    ctx.pages[0].evaluate = lambda kod, arg=None: ({"adet": 3, "gorunen": 1} if "img[alt]" in kod else
+                                                   _veri() if "gumrukSorgulaSorgu" in kod else d.evaluate(kod, arg))
+    girisler = []
+    monkeypatch.setattr(gib, "luca_gib_bilgisi", lambda *a: {"kullanici": KUL, "sifre": SIFRE})
+    monkeypatch.setattr(gib, "giris", lambda c, bilgi, *a, **k: girisler.append(1) or c.pages[0])
+    monkeypatch.setattr(gib, "cikis", lambda c, g: g("çıkış"))
+    b = _B(ctx)
+    r = gib.gcb(b, {"ay": 11, "yil": 2026, "vkn": "1234567890", "param": {"dosya": True}})
+    assert r["durum"] == "kayit_yok" and girisler == [1] and b.notlar[-1] == "çıkış"
+    md = r["mukellef_dosyasi"]
+    assert md["dosya"].endswith(".xlsx") and [x["durum"] for x in md["sonuclar"]] == ["veri", "veri", "veri"]
+    assert "mukellef_dosyasi" not in gib.gcb(_B(_gcb_bos(ctx, monkeypatch)), {"ay": 11, "yil": 2026, "vkn": "1234567890"})
+
+
+def _gcb_bos(ctx, monkeypatch):
+    yeni = _Baglam()
+    yeni.pages[0].evaluate = lambda kod, arg=None: ({"adet": 3, "gorunen": 1} if "img[alt]" in kod else _veri())
+    return yeni

@@ -12,6 +12,7 @@ Luca: aynı tarayıcıda ayrı pencere. Luca sorguları (luca_sorgu.py) salt oku
 (biri düşerse diğerinin sorguları çalışmaya devam eder). Ayrıntı: LUCA_NOTLARI.md.
 """
 import contextlib
+from datetime import date
 import json
 import os
 import queue
@@ -31,6 +32,7 @@ import dokum
 import emk_masaustu
 import emukellef
 import firma_bilgi
+import gunluk_cekim
 import kdv_kar
 import luca
 import luca_islem
@@ -548,7 +550,7 @@ class Isci:
                         onizleme.DEPO.mesgul_yaz(self.onizleme_adi, True)
                     try:
                         if iptalli and gorev in ("baslat", "tekrar", "verilen_beyanname", "giris_cikis_toplu", "kdv_kar_raporu", "rapor_kaydet", "emk_aktar",
-                                                 "firma_bilgi"):
+                                                 "firma_bilgi", "gunluk_cek"):
                             self._log("İşlem başlamadan durduruldu.")
                         else:
                             getattr(self, "_g_" + gorev)(**kw)
@@ -1544,23 +1546,30 @@ class Isci:
                  "Matrah %18-20": m20, "KDV %18-20": k20, "Matrah %8-10": m10, "KDV %8-10": k10, "Matrah %1": m1, "KDV %1": k1}
         return [deger.get(k, "") for k in kolonlar] + [pdf_s, xml_s]
 
-    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad, toplam_sn=2700, bitis=None, son_gun=15):
+    def _luca_getir(self, pg, sid, donem_id, ekran_tur, ay, yil, ad, toplam_sn=2700, bitis=None, son_gun=15, aralik=None):
         """Luca'da 'GİB'den Getir' (kullanıcı kararı 23.11.2026): beyan ayı + sonraki ayın 1'i–15'i (bugünü geçmez), ekranın kendi
         işleviyle; belgeler Luca'nın Akıllı Entegrasyon listesine eklenir (muhasebe fişi kesilmez). Döner: {not, sorun, tam}.
         Aynı firma/dönem/tür için sonuç 20 dk saklanır: otomatik tekrar denemeleri getirmeyi yeniden BAŞLATMAZ (kısmi kayıttan
         sonra üst üste getirme olmasın; önbellekten dönen sonuçta "onbellek": True). Ek alanlar (11.12.2026): "eksik" (getirilmeyen
         ya da atlanan aralık var), "yeni" (bu getirmede eklenen). bitis: time.monotonic() son tarihi (tüm çağrılara ortak süre).
         Sonraki ayın aralığı açık mali dönemin dışındaysa (Aralık dönemi) o aralığı içeren döneme geçilip orada getirilir ve
-        çıkışta asıl döneme dönülür; dönülemezse LucaHatasi çağırana çıkar (25.12.2026)."""
+        çıkışta asıl döneme dönülür; dönülemezse LucaHatasi çağırana çıkar (25.12.2026).
+        aralik=(bas, bit) (günlük artımlı çekim, 25.12.2026; (yil, ay) ayının içinde): beyan ayı + sonraki ay yerine yalnız bu günler
+        getirilir. Ek alanlar: "kesildi" (süre/durgunluk nedeniyle kesildi), "bitis" (getirmesi tamamlanan son gün, ISO metin;
+        mali dönem aralığı kırptıysa kırpılmış son gün) — çağıran durumunu yalnız oraya kadar ilerletir."""
         if self.salt_okuma:
             return {"not": "İkinci Luca hesabında GİB'den Getir yapılmadı (yalnız okuma; liste Luca'da olanla sınırlı).",
                     "sorun": False, "tam": False, "eksik": True, "yeni": 0}
         onbellek = self.__dict__.setdefault("_getir_onbellek", {})
-        k = (str(sid), yil, ay, ekran_tur)
+        k = (str(sid), yil, ay, ekran_tur) + (tuple(aralik) if aralik else ())
         e = onbellek.get(k)
         if e and time.time() - e[0] < 1200:
             return {**e[1], "onbellek": True}
-        araliklar, notlar = luca_sorgu.getir_araliklari(ay, yil, son_gun)      # e-SMM: son_gun=10 (12.12.2026)
+        if aralik:
+            araliklar, notlar = [tuple(aralik)], []
+        else:
+            araliklar, notlar = luca_sorgu.getir_araliklari(ay, yil, son_gun)  # e-SMM: son_gun=10 (12.12.2026)
+        son_bit = None                              # getirmesi tamamlanan son aralığın (kırpılmış) son günü
         yapilan, sorun, yeni, kayitli = [], False, 0, 0
         sure_kesti = False                          # getirme başladı ama süre/durgunluk nedeniyle kesildi (luca.ae_getir "kesildi_sure")
         baska_donem = False                         # sonraki ay aralığı için başka mali döneme geçildi: çıkışta asıl döneme dönülür
@@ -1624,6 +1633,7 @@ class Isci:
                 kayitli += r["kayitli"]
                 if r["tamam"]:
                     yapilan.append(f"{bas:%d.%m}–{bit:%d.%m.%Y}")
+                    son_bit = bit
                 else:
                     notlar.append(f"{bas:%d.%m}–{bit:%d.%m.%Y}: " + r["not"])
                     sure_kesti = sure_kesti or bool(r.get("kesildi_sure"))
@@ -1646,7 +1656,7 @@ class Isci:
         metin = (f"Luca'da GİB'den Getir yapıldı ({', '.join(yapilan)}): {yeni} yeni belge, {kayitli} zaten kayıtlı. " if yapilan else "") \
             + " ".join(notlar)
         sonuc = {"not": metin.strip(), "sorun": sorun, "tam": bool(yapilan) and not sorun, "eksik": len(yapilan) < len(araliklar),
-                 "yeni": yeni}
+                 "yeni": yeni, "kesildi": sure_kesti, "bitis": son_bit.isoformat() if son_bit else None}
         self._log(f"  {ad}: " + (sonuc["not"] or "GİB'den getirilecek aralık yok."))
         # Hiç başlamamış getirme (ekran/firma hatası, GİB'in hemen dönen hatası) saklanmaz: otomatik tekrar yeniden dener; kısmen
         # yapılmış getirme saklanır (üst üste getirme olmasın) (21.12.2026). Süre/durgunluk nedeniyle kesilen getirme hiç belge
@@ -2216,12 +2226,13 @@ class Isci:
                     raise luca.Iptal("İptal edildi.")
             isle = self._fatura_isleyici(f, ay, yil, yon, tur, secim, kayitlar, dosyalar)
             bilgi = {}
+            aralik = secim.get("gib_aralik")        # günlük artımlı çekim: GİB yalnız bu günler için sorgulanır (bkz. _g_gunluk_cek)
             if tur == "earsiv":
                 s = emukellef.e_arsiv(ctx, mid, ay, yil, yon=yon, guncelle=secim["earsiv_gib"], iptal=iptal, gunluk=self._log, isle=isle,
-                                      bilgi=bilgi)
+                                      bilgi=bilgi, aralik=aralik)
             else:
                 s = emukellef.e_fatura(ctx, mid, ay, yil, yon=yon, guncelle=secim["earsiv_gib"], iptal=iptal, gunluk=self._log, isle=isle,
-                                       bilgi=bilgi)
+                                       bilgi=bilgi, aralik=aralik)
             if s["durum"] == "hata" and bilgi.get("gib_yetki_yok") and not iptal():
                 # GİB bu mükellef için müşavire sorgu izni vermiyor (kalıcı): belgeler Luca Akıllı Entegrasyon'dan alınır
                 l_hedef = self._luca_hedef(f)
@@ -2233,6 +2244,10 @@ class Isci:
                 if tur == "earsiv":
                     self._gib_belge_hatasini_luca_ile_kapat(on, s, bilgi)
                 dosyalar[:] = list(dict.fromkeys(dosyalar))     # iki geçişte aynı dosya iki kez eklenmesin
+            if aralik:                              # Luca yedeği yeni sonuç sözlüğü döndürebilir: bilgi en sonda eklenir
+                gb = bilgi.get("gib_bitis")
+                s["gunluk"] = {"gib_bitis": gb.isoformat() if gb else None, "gib_yetki_yok": bool(bilgi.get("gib_yetki_yok")),
+                               "belge_hatasi": [no for _, no, _ in bilgi.get("gib_belge_hatasi") or []]}
             if dokum_kayitlari is not None:
                 onceki = dokum_kayitlari.get(anahtar) or []
                 if s["durum"] != "hata" or len(kayitlar) >= len(onceki):
@@ -2543,6 +2558,186 @@ class Isci:
         else:
             self._log(f"HATA: verilen beyanname indirilemedi ({donem}): {bilgi['mesaj']}")
         self._olay("beyanname_bitti", bilgi)
+
+    def _g_gunluk_cek(self, firma, bugun=None):
+        """Günlük artımlı fatura çekme (kullanıcı isteği 25.12.2026; bkz. gunluk_cekim.py): bir firmanın faturaları, her kaynağın
+        son sorgulanan gününden bugüne çekilir.
+          1) Luca (ana hesap, firma tanımlıysa): dört GİB e-Belge ekranında 'GİB'den Getir' (fiş kesilmez), XML kaynağı ayarından
+             bağımsız. Hiçbir belge kaydedemeden kesilen ekran ATLA_GUN gün atlanır (entegratör adresinden indirilemeyen belgeler).
+          2) E-Mükellef: GİB sorgusu + aktarım yalnız yeni günler için; ardından ilgili ayların listesi taranıp EKSİK XML'ler iner
+             (olağan fatura sorgusunun aynısı: Luca öncelikli XML, doğrulama, aynı klasör).
+        Sonuç dosyası / Kontrol Özeti / döküm YAZILMAZ (bunlar KDV koşusunda oluşur); yalnız XML'ler dönem klasörüne iner ve durum
+        dosyası ilerler. Sonuç ("gunluk_cek_bitti", {firma, durum, ozet, satirlar, durdu}) olayıyla arayüze gider."""
+        f = firma
+        # e-arşivde GİB'in o anki son günü: gece 00:00–03:00 arası yerel tarihe göre bir gün geridedir (emukellef._gib_earsiv_son_gun)
+        ust = {"earsiv": emukellef._gib_earsiv_son_gun()} if bugun is None else {}
+        bugun = bugun or date.today()
+        bilgi = {"firma": f["ad"], "durum": "hata", "ozet": "", "satirlar": [], "indirilen": 0, "durdu": None}
+        basla, dosyalar = time.time(), []
+        self._log(f"===== {f['ad']}: günlük fatura çekme =====")
+
+        def satir(kaynak, durum, mesaj):
+            bilgi["satirlar"].append({"kaynak": kaynak, "durum": durum, "mesaj": mesaj})
+            self._log(f"  {kaynak}: {durum.upper() if durum == 'hata' else durum} — {mesaj}")
+        try:
+            cikti.firma_klasoru(f["klasor"])        # klasör yoksa en başta dur
+            if not f.get("emukellef_id"):
+                raise RuntimeError(f"{f['ad']} için firmalar.json'da emukellef_id yok.")
+            if not self._acik_mi():
+                self._tarayici_baslat(False)
+                self._log("Tarayıcı arka planda açıldı.")
+            self.oturum = emukellef.oturum_var_mi(self.ctx)
+            self._durum_bildir()
+            if not self.oturum:
+                raise emukellef.OturumYok(emukellef.son_engel or "E-Mükellef'e giriş yapılmamış")
+            anahtar_d = gunluk_cekim.firma_anahtari(emukellef.ADRES, f["emukellef_id"])
+            self._gunluk_luca(f, anahtar_d, bugun, satir, ust)
+            self._gunluk_emk(f, anahtar_d, bugun, satir, dosyalar, ust)
+            hatali = sum(1 for x in bilgi["satirlar"] if x["durum"] == "hata")
+            bilgi["durum"] = "hata" if hatali else "tamam"
+        except emukellef.OturumYok as e:
+            self.oturum = False
+            self._durum_bildir()
+            bilgi["durdu"] = ("E-Mükellef erişimi engellendi (Cloudflare)" if isinstance(e, emukellef.ErisimEngeli) else
+                              "E-Mükellef oturumu kapalı")
+            self._log(f"HATA: {bilgi['durdu']} ({str(e).splitlines()[0][:150]}).")
+        except luca.Iptal:
+            bilgi["durdu"] = "İptal edildi"
+            self._log("İşlem iptal edildi.")
+        except Exception as e:
+            satir("Günlük çekim", "hata", (str(e).splitlines()[0] if str(e) else type(e).__name__)[:300])
+            self._olay("ayrinti", traceback.format_exc())
+        for y in dict.fromkeys(dosyalar):           # bu görevde yeni yazılan XML'ler
+            try:
+                if str(y).lower().endswith(".xml") and Path(y).stat().st_mtime >= basla - 2:
+                    bilgi["indirilen"] += 1
+            except OSError:
+                pass
+        hatali = [x["kaynak"] for x in bilgi["satirlar"] if x["durum"] == "hata"]
+        bilgi["ozet"] = (f"{bilgi['indirilen']} yeni XML" + (f", {len(hatali)} SORUN ({', '.join(hatali)[:200]})" if hatali else "")
+                         + (f" — {bilgi['durdu']}" if bilgi["durdu"] else ""))
+        self._log(f"Günlük fatura çekme — {f['ad']}: {bilgi['ozet']}.")
+        self._olay("gunluk_cek_bitti", bilgi)
+
+    def _gunluk_luca(self, f, anahtar_d, bugun, satir, ust=None):
+        """Günlük çekimin Luca adımı: dört GİB e-Belge ekranında, her ekranın kendi son gününden itibaren 'GİB'den Getir'.
+        Luca kullanılamıyorsa (firma tanımsız, ikinci hesap, giriş yok) E-Mükellef adımı yine çalışır; Luca'nın durumu ilerlemez."""
+        sid = str(f.get("luca_sirket_id") or "").strip()
+        if not sid:
+            return
+        if (f.get("luca_hesap") or "ana") == "ikinci":
+            self._log("  Luca: ikinci hesaptaki firma (salt okunur); GİB'den Getir yapılmaz.")
+            return
+        if not self._luca_guncelle(sessiz=True):
+            self._durum_bildir()
+            satir("Luca", "atlandı", "Luca'ya giriş yapılmamış; GİB'den Getir yapılmadı (giriş yapılınca kaldığı günden sürer).")
+            return
+        self._durum_bildir()
+        pg = luca.luca_sayfasi(self.ctx)
+        if pg is None or pg.frame(name="frm4") is None:
+            satir("Luca", "atlandı", "Luca penceresi açık değil; GİB'den Getir yapılmadı.")
+            return
+        ekran_adi = {("alis", "efatura"): "Luca gelen e-fatura", ("satis", "efatura"): "Luca giden e-fatura",
+                     ("alis", "earsiv"): "Luca gelen e-arşiv", ("satis", "earsiv"): "Luca giden e-arşiv"}
+        for (luca_yon, tur), ekran in luca.AE_BELGE_TURLERI.items():
+            ad, kaynak = ekran_adi[(luca_yon, tur)], gunluk_cekim.luca_kaynagi(ekran)
+            kayit = gunluk_cekim.firma_durumu(anahtar_d)
+            atla = gunluk_cekim.luca_atlanir(kayit, ekran, bugun)
+            if atla:
+                self._log(f"  {ad}: GİB'den Getir {atla:%d.%m.%Y} gününe kadar atlanıyor (son denemede hiçbir belge kaydedilemedi).")
+                continue
+            ar = gunluk_cekim.aralik(gunluk_cekim.son_tarih(kayit, kaynak), bugun, tur, (ust or {}).get(tur))
+            if ar is None:
+                continue
+            bas, bit, atlanan = ar
+            if atlanan:
+                self._log(f"  {ad}: {atlanan[0]:%d.%m.%Y}–{atlanan[1]:%d.%m.%Y} günlük çekimde getirilmedi (uzun ara; KDV koşusunda getirilir).")
+            yeni, sorun, donemsiz = 0, None, []
+            for yil, ay, b, e in gunluk_cekim.parcalar(bas, bit):
+                if self._iptal_mi():
+                    raise luca.Iptal("İptal edildi.")
+                self._luca_canli()
+                try:
+                    with self._gib_sirasi(sid):
+                        donem_id = luca.firma_sec(pg, sid, yil, ay, self._log, self._iptal_mi)
+                        r = self._luca_getir(pg, sid, donem_id, ekran, ay, yil, ad, aralik=(b, e))
+                except luca.Iptal:
+                    raise
+                except luca.DonemYok:               # o ayın mali dönemi Luca'da yok: parça atlanır, sonraki aylar sürer
+                    donemsiz.append(f"{ay:02d}/{yil}")
+                    continue
+                except luca.LucaHatasi as ex:
+                    if not self._luca_kontrol():
+                        self.luca = False
+                        self._durum_bildir()
+                        satir("Luca", "atlandı", "Luca oturumu düştü; kalan ekranlarda GİB'den Getir yapılmadı.")
+                        return
+                    sorun = ("hata", "Luca: " + str(ex).splitlines()[0][:200])
+                    break
+                yeni += r.get("yeni") or 0
+                if r.get("bitis"):
+                    gunluk_cekim.ilerlet(anahtar_d, kaynak, date.fromisoformat(r["bitis"]), luca_ac=ekran)
+                if not r.get("tam") or (r.get("bitis") and date.fromisoformat(r["bitis"]) < e):
+                    if r.get("kesildi") and not r.get("yeni"):
+                        gunluk_cekim.ilerlet(anahtar_d, luca_atla=ekran, bugun=bugun)
+                        sorun = ("hata", f"{r.get('not') or 'getirme kesildi'} Bu ekran {gunluk_cekim.ATLA_GUN} gün atlanacak.")
+                    else:
+                        sorun = ("hata", r.get("not") or "GİB'den Getir tamamlanamadı.")
+                    break
+            ek = (f" Luca'da mali dönemi açılmamış ay(lar) getirilmedi: {', '.join(donemsiz)}." if donemsiz else "")
+            if sorun:
+                satir(ad, sorun[0], sorun[1] + ek)
+            else:
+                satir(ad, "tamam", f"{bas:%d.%m}–{bit:%d.%m.%Y} getirildi, {yeni} yeni belge." + ek)
+
+    def _gunluk_emk(self, f, anahtar_d, bugun, satir, dosyalar, ust=None):
+        """Günlük çekimin E-Mükellef adımı: dört fatura sorgusu, GİB yalnız yeni günler için sorgulanır (gunluk_cekim.emk_cagrilari);
+        her çağrı ilgili ayın listesini tarayıp eksik XML'leri indirir. Durum, tüm çağrılarda kesintisiz sorgulanan güne ilerler."""
+        adlar = dict(SORGULAR)
+        for anahtar in gunluk_cekim.ANAHTARLAR:
+            yon, tur = FATURA_SORGULARI[anahtar]
+            ad = adlar.get(anahtar, anahtar)
+            son = gunluk_cekim.son_tarih(gunluk_cekim.firma_durumu(anahtar_d), anahtar)
+            ar = gunluk_cekim.aralik(son, bugun, tur, (ust or {}).get(tur))
+            if ar is None:
+                continue
+            bas, bit, atlanan = ar
+            if atlanan:
+                self._log(f"  {ad}: {atlanan[0]:%d.%m.%Y}–{atlanan[1]:%d.%m.%Y} günlük çekimde sorgulanmadı (uzun ara; KDV koşusunda sorgulanır).")
+            sonuclar, hatalar, belge_hatasi, yetki_yok = [], [], [], False
+            for yil, ay, b, e in gunluk_cekim.emk_cagrilari(bas, bit, tur, onceki_ay=son is not None):
+                if self._iptal_mi():
+                    raise luca.Iptal("İptal edildi.")
+                self._luca_canli()
+                self._log(f"E-Mükellef: {ad} — {cikti.AYLAR[ay - 1]} {yil} (GİB {b:%d.%m}–{e:%d.%m.%Y}) …")
+                secim = {"firma": f, "ay": ay, "yil": yil, "earsiv_gib": True, "pdf": False, "ae_getir": False, "gib_aralik": (b, e)}
+                try:
+                    s = self._sorgu_calistir(anahtar, f, ay, yil, secim, dosyalar)
+                except (emukellef.OturumYok, luca.Iptal):
+                    raise
+                except Exception as ex:
+                    s = {"durum": "hata", "mesaj": f"{type(ex).__name__}: {str(ex).splitlines()[0][:200] if str(ex) else ''}"}
+                    self._olay("ayrinti", traceback.format_exc())
+                g = s.get("gunluk") or {}
+                gb = date.fromisoformat(g["gib_bitis"]) if g.get("gib_bitis") else None
+                sonuclar.append((b, e, gb))
+                yetki_yok = yetki_yok or bool(g.get("gib_yetki_yok"))
+                belge_hatasi += g.get("belge_hatasi") or []
+                if s.get("durum") == "hata":
+                    hatalar.append(f"{cikti.AYLAR[ay - 1]} {yil}: {str(s.get('mesaj') or '')[:220]}")
+            ileri = gunluk_cekim.son_tam_gun(bas, bit, sonuclar)
+            if ileri:
+                gunluk_cekim.ilerlet(anahtar_d, anahtar, ileri)
+            ek = (f" GİB'de listelenip ayrıntısı alınamayan belge: {', '.join(dict.fromkeys(belge_hatasi))[:200]}." if belge_hatasi else "")
+            if hatalar:
+                satir(ad, "hata", " | ".join(hatalar)[:600] + ek)
+            elif yetki_yok:
+                satir(ad, "tamam", "E-Mükellef'te GİB sorgu izni yok; belgeler Luca Akıllı Entegrasyon'dan alındı." + ek)
+            elif ileri is None or ileri < bit:
+                satir(ad, "hata", f"GİB sorgusu {bit:%d.%m.%Y} gününe kadar tamamlanamadı"
+                      + (f" ({ileri:%d.%m.%Y} gününe kadar tamam)" if ileri else "") + "; sonraki çekimde yeniden denenir." + ek)
+            else:
+                satir(ad, "tamam", f"GİB {bas:%d.%m}–{bit:%d.%m.%Y} sorgulandı." + ek)
 
     def _g_firma_bilgi(self, firma):
         """'Firma bilgilerini güncelle' (pano): E-Mükellef'te GİB'den sorgu + mükellef kartı -> firma klasörüne (Genel) yazılır."""

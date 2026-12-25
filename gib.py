@@ -387,6 +387,295 @@ def gcb_kaydet(sirket_id, yil, ay, bas, bit, satirlar, gunluk=lambda m: None):
     return str(x)
 
 
+# ================================================================ Mükellef Dosyası: Beyannameler, Tahsilat, Ekstre (22.12.2026)
+# Aynı girişle (tek doğrulama kodu) İnternet Vergi Dairesi > Mükellef Dosyası'nın öteki SORGU ekranları. Yalnız okuma: aşağıdaki
+# komut listesi dışında istek gönderilmez (dilekçe, ödeme, bildirim yok).
+DOSYA_KOMUTLARI = frozenset({
+    "sicilIslemleri_loadBagliVD",                   # firmanın bağlı olduğu vergi daireleri
+    "sicilIslemleri_loadVergiMukellefiyetleri",     # vergi türü kodları ve adları
+    "beyannameIslemleri_beyannameSorgulaSorgu",     # verilen beyannameler (tür, dönem)
+    "tahsilatIslemleri_thsSorgula",                 # tahsilat fişleri
+    "tahsilatIslemleri_thsSatirSorgula",            # bir tahsilat fişinin tutarları
+    "ekstreIslemleri_ekstreSonuc",                  # son bir ayın tahakkuk / tahsilat ekstresi
+})
+DOSYA_GERI_AY = 2                   # beyanname ve tahsilat sorgusu dönemden kaç ay geriye başlar
+DOSYA_AYRINTI_SINIRI = 60           # tutarı ayrıca sorulacak tahsilat fişi sayısı üst sınırı
+DOSYA_ARA_MS = 350                  # ardışık sorgular arasındaki bekleme
+BEYANNAME_KOLONLAR = ["Beyanname Türü", "Vergilendirme Dönemi", "Düzeltme Gerekçesi", "Kaynak"]
+TAHSILAT_KOLONLAR = ["Vergi Dairesi", "Vergi Türü", "Vergilendirme Dönemi", "Ödeme Tarihi", "Ödenen", "Gecikme Zammı",
+                     "Tahsilat Fiş No", "Tahakkuk Fiş No", "Ayrıntı"]
+EKSTRE_KOLONLAR = ["Vergi Dairesi", "Vergi Türü", "Vergilendirme Dönemi", "Tarih", "Fiş Türü", "Tutar", "Fiş No", "Açıklama"]
+EKSTRE_NOT = "GİB notu: ekstre son bir aya ait tahakkuk (THK), tahsilat (THS) ve düzeltme işlemlerini kapsar."
+
+_DOSYA_JS = """async p => {
+    const t = new URLSearchParams(location.search).get('token');
+    if (!t) return {durum: 'anahtar_yok'};
+    const g = new URLSearchParams({cmd: p.cmd,
+        callid: Math.random().toString(16).slice(2, 15) + '-' + (10 + Math.floor(Math.random() * 80)), token: t, jp: JSON.stringify(p.jp)});
+    const r = await fetch('/intvrg_server/dispatch', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'}, body: g.toString()});
+    if (!r.ok) return {durum: 'http', kod: r.status};
+    try { return {durum: 'tamam', veri: await r.json()}; } catch (e) { return {durum: 'json_degil'}; }
+}"""
+
+
+def _dosya_sorgu(ivd, cmd, jp, ad):
+    """Mükellef Dosyası sorgusu (yalnız DOSYA_KOMUTLARI). -> yanıtın "data" alanı (dict | list)."""
+    if cmd not in DOSYA_KOMUTLARI:
+        raise GibHatasi(f"{ad}: izin verilmeyen GİB komutu")
+    try:
+        s = ivd.evaluate(_DOSYA_JS, {"cmd": cmd, "jp": jp})
+    except Exception as e:
+        raise GibHatasi(f"{ad} sorgusu gönderilemedi ({type(e).__name__})") from None
+    if not isinstance(s, dict) or s.get("durum") != "tamam" or not isinstance(s.get("veri"), dict):
+        neden = {"anahtar_yok": "İnternet Vergi Dairesi oturumu bulunamadı", "http": f"HTTP {s.get('kod')}" if isinstance(s, dict) else "",
+                 "json_degil": "beklenmeyen yanıt (oturum düşmüş olabilir)"}.get(s.get("durum") if isinstance(s, dict) else "", "yanıt alınamadı")
+        raise GibHatasi(f"{ad} sorgusu yapılamadı: {neden}")
+    j = s["veri"]
+    if j.get("error") or "data" not in j:
+        mesaj = "; ".join(str(m.get("text") or "") for m in (j.get("messages") or []) if isinstance(m, dict)).strip("; ")
+        raise GibHatasi(f"GİB {ad} sorgusu: " + (_gizle(mesaj)[:300] or "veri gelmedi"))
+    return j["data"]
+
+
+def _kimlik(vkn):
+    v = re.sub(r"\D", "", str(vkn or ""))
+    if len(v) not in (10, 11):
+        raise GibHatasi("firmanın vergi/TC kimlik numarası bilinmiyor; Mükellef Dosyası sorgulanamadı")
+    return v
+
+
+def _liste(x):
+    """GİB tek kayıtta liste yerine sözlük döndürebilir."""
+    return [y for y in x if isinstance(y, dict)] if isinstance(x, list) else ([x] if isinstance(x, dict) else [])
+
+
+def _tutar(metin):
+    try:
+        return round(float(str(metin or "0").replace(",", ".")), 2)
+    except ValueError:
+        return 0.0
+
+
+def _donem_yazi(d):
+    """'202610202610' -> '10/2026-10/2026' (başka biçim olduğu gibi kalır)."""
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{4})(\d{2})", str(d or "").strip())
+    return f"{m.group(2)}/{m.group(1)}-{m.group(4)}/{m.group(3)}" if m else str(d or "").strip()
+
+
+def _donem_anahtari(d):
+    m = re.match(r"\s*(\d{1,2})/(\d{4})", str(d or ""))
+    return (int(m.group(2)), int(m.group(1))) if m else (9999, 0)
+
+
+def _ay_kaydir(yil, ay, fark):
+    n = yil * 12 + (ay - 1) + fark
+    return n // 12, n % 12 + 1
+
+
+def bagli_vd(ivd, vkn):
+    """-> [{"kod", "faal"}] (faal olanlar önce)."""
+    d = _dosya_sorgu(ivd, "sicilIslemleri_loadBagliVD", {"vergiNo": _kimlik(vkn)}, "Vergi dairesi")
+    vd = [{"kod": str(x.get("vdKodu") or "").strip(), "faal": str(x.get("faalKodu")) == "1"} for x in _liste(d)]
+    return sorted((x for x in vd if x["kod"]), key=lambda x: (not x["faal"], x["kod"]))
+
+
+def vergi_adlari(ivd, vkn):
+    """-> {"0015": "KDV GERCEK", ...} (alınamazsa boş)."""
+    try:
+        d = _dosya_sorgu(ivd, "sicilIslemleri_loadVergiMukellefiyetleri", {"vergiNo": _kimlik(vkn)}, "Vergi türleri")
+    except GibHatasi:
+        return {}
+    return {str(x.get("vergiKodu")): str(x.get("vergiAdi") or "").strip() for x in _liste(d) if re.fullmatch(r"\d{4}", str(x.get("vergiKodu") or ""))}
+
+
+def beyanname_listesi(ivd, vkn, bas, bit):
+    """Verilen beyannameler; bas, bit: (yıl, ay) vergilendirme dönemi. -> [{"tur", "surum", "donem", "duzeltme", "kaynak"}]"""
+    d = _dosya_sorgu(ivd, "beyannameIslemleri_beyannameSorgulaSorgu",
+                     {"vkn": {"vkn": _kimlik(vkn)}, "basDonem": {"ay": f"{bas[1]:02d}", "yil": str(bas[0])},
+                      "bitDonem": {"ay": f"{bit[1]:02d}", "yil": str(bit[0])}}, "Beyanname")
+    kayit = _liste(((d.get("beyanname") or {}).get("beyanname")) if isinstance(d, dict) and isinstance(d.get("beyanname"), dict) else None)
+    out = []
+    for x in kayit:
+        tur, _, surum = str(x.get("beyanname_turu") or "").strip().partition("_")
+        out.append({"tur": tur, "surum": surum, "donem": _donem_yazi(x.get("donem")), "duzeltme": str(x.get("aciklama") or "").strip(),
+                    "kaynak": str(x.get("kaynak") or "").strip()})
+    return sorted(out, key=lambda x: (_donem_anahtari(x["donem"]), x["tur"], x["duzeltme"]))
+
+
+def tahsilat_listesi(ivd, vkn, vd, bas, bit, bekle=lambda: None):
+    """Vergi dairesindeki tahsilat fişleri (tüm vergi türleri); bas, bit: (yıl, ay). Tutarlar fiş ayrıntısından alınır.
+    -> [{"vergi", "donem", "odeme_tarihi", "odenen", "gecikme_zammi", "tahsilat_fis", "tahakkuk_fis", "ayrinti"}]"""
+    v = _kimlik(vkn)
+    d = _dosya_sorgu(ivd, "tahsilatIslemleri_thsSorgula",
+                     {"vkn": v, "vd": vd, "vergiKodu": "hepsi", "basAy": f"{bas[1]:02d}", "basYil": str(bas[0]),
+                      "bitAy": f"{bit[1]:02d}", "bitYil": str(bit[0])}, "Tahsilat")
+    out = []
+    for n, x in enumerate(y for y in _liste(d.get("tahsilatlar") if isinstance(d, dict) else None) if y.get("tahsilatoid")):
+        s = {"vergi": str(x.get("vergikodu") or "").strip(), "donem": str(x.get("vergidonem") or "").strip(),
+             "odeme_tarihi": str(x.get("odemetarihi") or "").strip(), "odenen": None, "gecikme_zammi": None,
+             "tahsilat_fis": str(x.get("thsfisno") or "").strip(), "tahakkuk_fis": str(x.get("thkfisno") or "").strip(), "ayrinti": ""}
+        if n < DOSYA_AYRINTI_SINIRI:
+            bekle()
+            try:
+                a = _dosya_sorgu(ivd, "tahsilatIslemleri_thsSatirSorgula", {"vdKodu": vd, "tahsilatOid": x["tahsilatoid"], "vkn": v},
+                                 "Tahsilat ayrıntısı")
+                kalem = _liste(a.get("ths") if isinstance(a, dict) else None)
+                toplam = next((k for k in kalem if "toplamodenen" in k), None)
+                satir = [k for k in kalem if "thsodenen" in k]
+                s["odenen"] = _tutar(toplam["toplamodenen"]) if toplam else round(sum(_tutar(k.get("thsodenen")) for k in satir), 2)
+                s["gecikme_zammi"] = _tutar(toplam.get("toplamgzammi")) if toplam else round(sum(_tutar(k.get("thsgzammi")) for k in satir), 2)
+                s["ayrinti"] = "; ".join(f"{str(k.get('detayvergikodu') or '').strip()}: {_tutar(k.get('thsodenen')):.2f}"
+                                         + (f" + gecikme zammı {_tutar(k.get('thsgzammi')):.2f}" if _tutar(k.get("thsgzammi")) else "")
+                                         for k in satir)
+            except GibHatasi as e:
+                s["ayrinti"] = f"tutar alınamadı: {e}"[:200]
+        else:
+            s["ayrinti"] = "tutar sorulmadı (fiş sayısı sınırı)"
+        out.append(s)
+    return sorted(out, key=lambda x: (_tarih_anahtari(x["odeme_tarihi"]), x["vergi"], x["tahsilat_fis"]))
+
+
+def ekstre_listesi(ivd, vkn, vd):
+    """Vergi dairesindeki son bir ayın ekstresi. -> ({"bas", "bit"}, [{"vergi", "donem", "tarih", "fis_turu", "tutar", "fis_no", "aciklama"}])"""
+    d = _dosya_sorgu(ivd, "ekstreIslemleri_ekstreSonuc", {"bagliVD": vd, "vkn": _kimlik(vkn)}, "Ekstre")
+    d = d if isinstance(d, dict) else {}
+    out = []
+    for y in _liste(d.get("ekstreler")):
+        x = y.get("ekstre") if isinstance(y.get("ekstre"), dict) else y
+        out.append({"vergi": str(x.get("vergituru") or "").strip(), "donem": str(x.get("vergilendirmedonemi") or "").strip(),
+                    "tarih": str(x.get("tarih") or "").strip().replace("/", "."), "fis_turu": str(x.get("fisturu") or "").strip(),
+                    "tutar": _tutar(x.get("miktar")), "fis_no": str(x.get("fisnumarasi") or "").strip(),
+                    "aciklama": str(x.get("aciklama") or "").strip()})
+    gun = lambda t: f"{t[6:8]}.{t[4:6]}.{t[:4]}" if re.fullmatch(r"\d{8}", str(t or "")) else ""    # noqa: E731
+    return {"bas": gun(d.get("bastarih")), "bit": gun(d.get("bittarih"))}, sorted(out, key=lambda x: (_tarih_anahtari(x["tarih"]), x["fis_no"]))
+
+
+def mukellef_dosyasi(ivd, vkn, yil, ay, gunluk=lambda m: None, bekle=lambda: None, bugun=None):
+    """Dönem (yıl, ay) için Mükellef Dosyası sorguları. Bir sorgunun hatası ötekileri durdurmaz.
+    -> [{"sorgu", "kapsam", "durum" (veri|kayit_yok|hata), "mesaj", "kolonlar", "satirlar", "sorgu_zamani"}] (E-Mükellef sorgu sonucu biçimi)"""
+    from datetime import date, datetime
+    bugun = bugun or date.today()
+    bas = _ay_kaydir(yil, ay, -DOSYA_GERI_AY)
+    bit_ths = max((yil, ay), (bugun.year, bugun.month))
+    sonuclar = []
+
+    def ekle(sorgu, kapsam, kolonlar, f):
+        s = {"sorgu": sorgu, "kapsam": kapsam, "durum": "hata", "mesaj": "", "kolonlar": kolonlar, "satirlar": [],
+             "sorgu_zamani": f"{datetime.now():%d.%m.%Y %H:%M}"}
+        try:
+            s["satirlar"], s["mesaj"] = f()
+            s["durum"] = "veri" if s["satirlar"] else "kayit_yok"
+        except GibHatasi as e:
+            s["mesaj"] = str(e)[:300]
+            if re.search(r"bulunamad|bulunmamakta|kay[ıi]t\s*yok", s["mesaj"], re.I):   # GİB "kayıt yok"u hata iletisiyle bildiriyor
+                s["durum"] = "kayit_yok"
+        gunluk(f"GİB: {sorgu} ({kapsam}): " + (f"{len(s['satirlar'])} kayıt" if s["durum"] == "veri" else
+                                              "kayıt yok" if s["durum"] == "kayit_yok" else "alınamadı — " + s["mesaj"]))
+        sonuclar.append(s)
+        bekle()
+
+    ekle("GİB Mükellef Dosyası - Beyannameler", f"{bas[1]:02d}/{bas[0]} – {ay:02d}/{yil} dönemleri", BEYANNAME_KOLONLAR,
+         lambda: ([[x["tur"], x["donem"], x["duzeltme"], x["kaynak"]] for x in beyanname_listesi(ivd, vkn, bas, (yil, ay))], ""))
+    try:
+        daireler = bagli_vd(ivd, vkn)
+    except GibHatasi as e:
+        daireler = []
+        gunluk(f"GİB: bağlı vergi daireleri alınamadı — {e}")
+    faal = [x["kod"] for x in daireler if x["faal"]] or [x["kod"] for x in daireler]
+    adlar = vergi_adlari(ivd, vkn) if faal else {}
+    kod_ad = lambda k: f"{k} - {adlar[k]}" if k in adlar else k                           # noqa: E731
+    kapsam_ths = f"{bas[1]:02d}/{bas[0]} – {bit_ths[1]:02d}/{bit_ths[0]}"
+
+    def tahsilatlar():
+        satir = []
+        for vd in faal:
+            satir += [[vd, x["vergi"], x["donem"], x["odeme_tarihi"], x["odenen"], x["gecikme_zammi"], x["tahsilat_fis"], x["tahakkuk_fis"],
+                       x["ayrinti"]] for x in tahsilat_listesi(ivd, vkn, vd, bas, bit_ths, bekle)]
+        return satir, "" if faal else "bağlı vergi dairesi bulunamadı"
+
+    def ekstreler():
+        satir, aralik = [], ""
+        for vd in faal:
+            a, liste = ekstre_listesi(ivd, vkn, vd)
+            aralik = aralik or (f"{a['bas']}–{a['bit']}" if a["bas"] and a["bit"] else "")
+            satir += [[vd, kod_ad(x["vergi"]), x["donem"], x["tarih"], x["fis_turu"], x["tutar"], x["fis_no"], x["aciklama"]] for x in liste]
+        return satir, " ".join(t for t in (aralik, EKSTRE_NOT) if t)
+
+    ekle("GİB Mükellef Dosyası - Tahsilatlar", kapsam_ths, TAHSILAT_KOLONLAR, tahsilatlar)
+    ekle("GİB Mükellef Dosyası - Ekstre", "son bir ay", EKSTRE_KOLONLAR, ekstreler)
+    return sonuclar
+
+
+def _dosya_excel(baslik, sonuclar):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    wb = Workbook()
+    wb.remove(wb.active)
+    for s in sonuclar:
+        ws = wb.create_sheet(str(s["sorgu"]).rsplit(" - ", 1)[-1][:31])
+        ws.append([f"{baslik} — {ws.title}"])
+        ws["A1"].font = Font(bold=True, size=13)
+        ws.append([f"Kaynak: GİB İnternet Vergi Dairesi > Mükellef Dosyası; kapsam: {s['kapsam']}; sorgu zamanı {s['sorgu_zamani']}; "
+                   f"{len(s['satirlar'])} kayıt." + (f" {s['mesaj']}" if s.get("mesaj") else "")])
+        ws.append([])
+        ws.append(s["kolonlar"])
+        for h in ws[4]:
+            h.font, h.fill, h.alignment = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3864"), Alignment(horizontal="center")
+        for r in s["satirlar"]:
+            ws.append(r)
+        if not s["satirlar"]:
+            ws.append(["Kayıt yok." if s["durum"] == "kayit_yok" else "Sorgu yapılamadı."])
+        for n, ad in enumerate(s["kolonlar"]):
+            en = max([len(str(ad))] + [len(str(r[n])) for r in s["satirlar"] if n < len(r) and r[n] is not None])
+            ws.column_dimensions[ws.cell(row=4, column=n + 1).column_letter].width = min(max(en + 2, 10), 60)
+            if ad in ("Ödenen", "Gecikme Zammı", "Tutar"):
+                for satir in ws.iter_rows(min_row=5, min_col=n + 1, max_col=n + 1):
+                    satir[0].number_format = "#,##0.00"
+    bellek = io.BytesIO()
+    wb.save(bellek)
+    return bellek.getvalue()
+
+
+def dosya_kaydet(sirket_id, yil, ay, sonuclar, gunluk=lambda m: None):
+    """Mükellef Dosyası sorgularını firmanın dönem klasörüne yazar: KDV\\YYYY-AA\\01_Kaynaklar\\GIB\\<Firma> <Ay Yıl> GIB Mukellef
+    Dosyasi (sorgu gg.aa.yyyy).xlsx + .json. Aynı içerik bugün kayıtlıysa yeniden yazılmaz. -> xlsx yolu (str) | None"""
+    import json
+    from datetime import datetime
+    import ayar
+    import cikti
+    try:
+        liste = (json.loads(ayar.firmalar_json().read_text(encoding="utf-8")) or {}).get("firmalar", [])
+    except (OSError, ValueError):
+        liste = []
+    f = [x for x in liste if isinstance(x, dict) and x.get("klasor") and str(x.get("luca_sirket_id") or "") == str(sirket_id)]
+    if len(f) != 1:
+        gunluk("GİB: firmanın klasörü firmalar.json'da tek kayıtla bulunamadı; Mükellef Dosyası sorguları dosyaya yazılmadı (sonuçta duruyor).")
+        return None
+    firma = f[0].get("ad") or f[0]["klasor"]
+    hedef = cikti.donem_klasoru(f[0]["klasor"], yil, ay, "01_Kaynaklar", "GIB", gunluk=gunluk)
+    hedef.mkdir(parents=True, exist_ok=True)
+    donem_adi = f"{cikti.AYLAR[ay - 1]} {yil}"
+    ad = cikti.temiz_ad(f"{firma} {donem_adi} GIB Mukellef Dosyasi (sorgu {datetime.now():%d.%m.%Y})")
+    oz = lambda liste_: [(s.get("sorgu"), s.get("durum"), s.get("satirlar")) for s in liste_ or []]      # noqa: E731
+    for p in cikti._surumler(hedef, ad, ".json"):
+        try:
+            if oz(json.loads(p.read_text(encoding="utf-8")).get("sonuclar")) == oz(json.loads(json.dumps(sonuclar))) \
+                    and p.with_suffix(".xlsx").exists():
+                gunluk(f"GİB: aynı Mükellef Dosyası sorguları bugün zaten kayıtlı, yeniden yazılmadı: {p.with_suffix('.xlsx').name}")
+                return str(p.with_suffix(".xlsx"))
+        except (OSError, ValueError, AttributeError):
+            continue
+    kok = cikti._bos_ad(hedef, ad, [".json", ".xlsx"])
+    veri = {"schema_version": 1, "firma": firma, "donem": donem_adi, "yil": yil, "ay": ay,
+            "olusturma": f"{datetime.now():%d.%m.%Y %H:%M:%S}", "kaynak": "GİB İnternet Vergi Dairesi / Mükellef Dosyası", "sonuclar": sonuclar}
+    cikti.guvenli_yaz(hedef / f"{kok}.json", json.dumps(veri, ensure_ascii=False, indent=2).encode("utf-8"))
+    x = cikti.guvenli_yaz(hedef / f"{kok}.xlsx", _dosya_excel(f"{firma} — {donem_adi}", sonuclar))
+    gunluk(f"GİB: Mükellef Dosyası sorguları kaydedildi: {x}")
+    return str(x)
+
+
 _YAPI_JS = """() => ({adres: location.host + location.pathname,
     resim: [...document.querySelectorAll('img')].map(i => i.alt).filter(Boolean).slice(0, 80),
     baglanti: [...document.querySelectorAll('a[href]')].map(a => (a.innerText || '').trim().slice(0, 50) + ' -> ' + a.getAttribute('href').slice(0, 90)).slice(0, 150),
@@ -589,6 +878,8 @@ def gcb(b, istek):
         pg = giris(b.ctx, bilgi, etiket, b.gunluk, iptal)
         bilgi = None
         if isinstance(istek.get("param"), dict) and istek["param"].get("kesif"):
+            if istek["param"].get("intvrg"):       # keşif İnternet Vergi Dairesi'nde başlasın (geçiş tek kez, programca yapılır)
+                pg = intvrg_ac(b.ctx, pg, b.gunluk, iptal)
             return kesif_dongusu(b, pg, b.gunluk, iptal, gizli=gizli)
         ivd = intvrg_ac(b.ctx, pg, b.gunluk, iptal)
         for deneme in range(1, GCB_DENEME + 1):     # sayfa açılır açılmaz giden sorgu "oturum zamanaşımı" dönebiliyor (22.12.2026)
@@ -612,8 +903,17 @@ def gcb(b, istek):
         except (OSError, ValueError) as e:          # klasör yok / yazılamadı: liste yine sonuçta döner
             dosya = None
             b.gunluk(f"GİB: GÇB listesi dosyaya yazılamadı ({type(e).__name__}: {e}); liste sonuçta duruyor.")
-        return {"durum": "veri" if satirlar else "kayit_yok", "donem": aralik, "adet": len(satirlar), "kolonlar": GCB_KOLONLAR,
-                "satirlar": [[x["tescil_no"], x["gumruk"], x["kapanis_tarihi"]] for x in satirlar], "dosya": dosya, "not": GCB_NOT}
+        sonuc = {"durum": "veri" if satirlar else "kayit_yok", "donem": aralik, "adet": len(satirlar), "kolonlar": GCB_KOLONLAR,
+                 "satirlar": [[x["tescil_no"], x["gumruk"], x["kapanis_tarihi"]] for x in satirlar], "dosya": dosya, "not": GCB_NOT}
+        if isinstance(istek.get("param"), dict) and istek["param"].get("dosya"):      # aynı girişle Beyannameler, Tahsilat, Ekstre
+            sorgular = mukellef_dosyasi(ivd, istek.get("vkn"), yil, ay, b.gunluk, lambda: _olay_bekle(b.ctx, DOSYA_ARA_MS))
+            try:
+                dosya2 = dosya_kaydet(b.sirket_id, yil, ay, sorgular, b.gunluk)
+            except (OSError, ValueError) as e:
+                dosya2 = None
+                b.gunluk(f"GİB: Mükellef Dosyası sorguları dosyaya yazılamadı ({type(e).__name__}: {e}); sonuçta duruyor.")
+            sonuc["mukellef_dosyasi"] = {"dosya": dosya2, "sonuclar": sorgular}
+        return sonuc
     finally:
         cikis(b.ctx, b.gunluk)
 

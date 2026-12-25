@@ -34,6 +34,7 @@ import birikim  # noqa: E402
 import cikti  # noqa: E402
 import emukellef  # noqa: E402
 import giris_kasasi  # noqa: E402
+import gunluk_cekim  # noqa: E402
 import guncelle  # noqa: E402
 import luca_havuz  # noqa: E402
 import luca_islem  # noqa: E402
@@ -2454,7 +2455,8 @@ class Uygulama:
             self.b_aktar.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu) else "normal")
         if hasattr(self, "b_rapor"):
             self.b_rapor.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu) else "normal")
-        for b_ in (getattr(self, "b_toplu", None), getattr(self, "b_toplu_beyan", None), getattr(self, "b_giris_cikis", None)):
+        for b_ in (getattr(self, "b_toplu", None), getattr(self, "b_toplu_beyan", None), getattr(self, "b_giris_cikis", None),
+                   getattr(self, "b_gunluk", None)):
             if b_ is not None:
                 try:
                     b_.configure(state="disabled" if (self.calisiyor or self.kosu or self.beyan_kosu or self.toplu) else "normal")
@@ -2677,6 +2679,7 @@ class Uygulama:
             self._saniye_isle()
             self.luca_havuz.tik()
             self._komut_bak()
+            self._gunluk_cekim_bak()
             self._bekci_bak()
             self._durum_dosyasi_yaz()
         except Exception as e:                      # zamanlayıcı hiçbir hatada durmasın
@@ -3583,9 +3586,149 @@ class Uygulama:
                                        relief="flat", bd=0, cursor="hand2", font=(YAZI, 8, "bold"), bg=R["dugme_z"], fg=R["lacivert"],
                                        activebackground=R["secili_z"], disabledforeground=R["acik_gri"], padx=4, pady=2)
         self.b_giris_cikis.grid(row=2, column=0, columnspan=3, sticky="we", pady=(3, 0))
+        self._gunluk_satiri_ciz()
         for c in range(3):
             self.sik_satir.grid_columnconfigure(c, weight=1, uniform="sik")
         self._dugme_guncelle()
+
+    # ---- günlük artımlı fatura çekme (kullanıcı isteği 25.12.2026; mantık: gunluk_cekim.py, görev: tarayici.Isci._g_gunluk_cek)
+    # Sık kullanılan firmaların faturaları her gün seçilen saatte, son çekilen günden bugüne çekilir (E-Mükellef + Luca GİB'den
+    # Getir). Program o saatte kapalıysa / giriş yoksa / başka iş sürüyorsa, uygun olduğu ilk anda (aynı gün) başlar. Otomatik
+    # koşu pencere açmaz; sonuç günlüğe ve bu satırdaki etikete yazılır.
+    def _gunluk_satiri_ciz(self):
+        if not hasattr(self, "gunluk_acik"):
+            s, d = gunluk_cekim.saat_coz(self.ayarlar.get("gunluk_cekim_saat"))
+            self.gunluk_acik = tk.BooleanVar(value=bool(self.ayarlar.get("gunluk_cekim")))
+            self.gunluk_saat, self.gunluk_dakika = tk.StringVar(value=f"{s:02d}"), tk.StringVar(value=f"{d:02d}")
+        g = tk.Frame(self.sik_satir, bg=R["kart"])
+        g.grid(row=3, column=0, columnspan=3, sticky="we", pady=(5, 0))
+        tk.Checkbutton(g, text="Faturaları her gün çek, saat", variable=self.gunluk_acik, command=self._gunluk_ayar_kaydet,
+                       bg=R["kart"], activebackground=R["kart"], font=(YAZI, 8), anchor="w", bd=0, highlightthickness=0).pack(side="left")
+        for degisken, degerler in ((self.gunluk_saat, [f"{i:02d}" for i in range(24)]),
+                                   (self.gunluk_dakika, [f"{i:02d}" for i in range(0, 60, 5)])):
+            if degisken is self.gunluk_dakika:
+                tk.Label(g, text=":", bg=R["kart"], font=(YAZI, 8)).pack(side="left")
+            c = ttk.Combobox(g, width=3, state="readonly", values=degerler, textvariable=degisken, font=(YAZI, 8))
+            c.pack(side="left")
+            c.bind("<<ComboboxSelected>>", lambda e: self._gunluk_ayar_kaydet())
+        self.b_gunluk = tk.Button(g, text="Şimdi çek" if not (self.toplu and self.toplu["tur"] == "gunluk") else "Sürüyor…",
+                                  command=self._gunluk_cekim_baslat, relief="flat", bd=0, cursor="hand2", font=(YAZI, 8, "bold"),
+                                  bg=R["dugme_z"], fg=R["lacivert"], activebackground=R["secili_z"], disabledforeground=R["acik_gri"],
+                                  padx=6, pady=2)
+        self.b_gunluk.pack(side="right")
+        self.gunluk_etiket = tk.Label(self.sik_satir, text=self._gunluk_etiket_metni(), bg=R["kart"], fg=R["gri"], font=(YAZI, 8),
+                                      anchor="w", justify="left")
+        self.gunluk_etiket.grid(row=4, column=0, columnspan=3, sticky="we")
+
+    def _gunluk_etiket_metni(self):
+        return "Son çekim: " + str(self.ayarlar.get("gunluk_cekim_ozet") or "henüz yapılmadı")
+
+    def _gunluk_ayar_kaydet(self):
+        saat = f"{self.gunluk_saat.get()}:{self.gunluk_dakika.get()}"
+        try:
+            self.ayarlar = ayar.ayar_yaz(gunluk_cekim=bool(self.gunluk_acik.get()), gunluk_cekim_saat=saat)
+        except OSError as e:
+            messagebox.showerror("Günlük fatura çekme", f"Ayar kaydedilemedi: {e}", parent=self.kok)
+            return
+        self._yaz("Günlük fatura çekme: " + (f"açık, her gün {saat} (sık kullanılan firmalar)." if self.gunluk_acik.get() else "kapalı."))
+
+    def _gunluk_cekim_bak(self):
+        """Saniyelik zamanlayıcıdan (30 sn'de bir): otomatik günlük çekimin zamanı geldiyse ve program boştaysa başlatır."""
+        simdi = time.time()
+        if simdi - getattr(self, "gunluk_son_bakis", 0) < 30:
+            return
+        self.gunluk_son_bakis = simdi
+        if not gunluk_cekim.zamani_geldi(self.ayarlar):
+            return
+        if (self._toplu_mesgul() or self.giris_p is not None or self.luca_p is not None or self.luca_elle or self.kok_soruluyor
+                or (self.komut and self.komut.get("durum") == "calisiyor") or self.luca_komutlar or self.luca_ana_bekleyen
+                or self.luca_havuz.mesgul_mu() or self.aktar_ayar or self.aktar_bekleyen or self.kok.grab_current() is not None):
+            return                                  # başka iş / pencere var: boşalınca (aynı gün) başlar
+        if not self.tum or not self._kok_var():
+            return
+        if self.emk is not True:
+            bugun = date.today().isoformat()
+            if getattr(self, "gunluk_giris_notu", None) != bugun:
+                self.gunluk_giris_notu = bugun
+                self._yaz("Günlük fatura çekme: E-Mükellef girişi yok; giriş yapılınca kendiliğinden başlayacak.")
+            return
+        self._gunluk_cekim_baslat(otomatik=True)
+
+    def _gunluk_cekim_baslat(self, otomatik=False, komut=False, idler=None):
+        """Günlük artımlı fatura çekmeyi başlatır: 'Şimdi çek' düğmesi, otomatik zamanlayıcı ya da komut (komut.py fatura-cek).
+        idler: yalnız bu firmalar (komut); verilmezse sık kullanılan firmalar. Başlayamazsa nedenini döner (komut için)."""
+        if self.toplu:
+            return "toplu iş sürüyor"
+        if not otomatik and not komut:
+            if not self._kok_gerekli():
+                return None
+            if self._toplu_mesgul():
+                self._yaz("Bir işlem sürüyor; bitmesini bekleyin.")
+                return None
+            if self.emk is not True and not self.gorunur:
+                self._yaz("E-Mükellef girişi gerekli; giriş yaptıktan sonra 'Şimdi çek'e yeniden basın.")
+                self.giris_ac()
+                return None
+        tam_liste = idler is None
+        plan, atlanan = [], []
+        for mid in (self._sik_idler() if tam_liste else idler):
+            t = self._firma_kaydi(mid)
+            if t is None:
+                if not tam_liste:
+                    atlanan.append((str(mid), "firma listesinde yok"))
+                continue
+            ad = t.get("ad") or kisa_ad_oner(t["unvan"])
+            if vkn_engeli(t):
+                atlanan.append((ad, "VKN uyuşmazlığı: " + t["vkn_uyusmazligi"]))
+                continue
+            if not t.get("klasor"):
+                t = self._klasor_otomatik(t)
+                if t is None:
+                    atlanan.append((ad, getattr(self, "klasor_red_nedeni", "") or "klasör tanımlı değil"))
+                    continue
+                ad = t.get("ad") or ad
+            plan.append({"id": t["id"], "ad": ad})
+        if not plan:
+            neden = "çekilecek firma yok" + (" (önce 'Listeyi düzenle' ile sık kullanılan firmaları seçin)" if not atlanan else
+                                             ": " + "; ".join(f"{a} ({n})" for a, n in atlanan)[:300])
+            if otomatik:                            # bugün yeniden denenmez (liste boş); liste dolunca ertesi gün başlar
+                self._yaz("Günlük fatura çekme: " + neden + ".")
+                self._gunluk_ayar_yaz(gunluk_cekim_son=date.today().isoformat())
+            elif not komut:
+                messagebox.showinfo("Günlük fatura çekme", neden[0].upper() + neden[1:] + ".", parent=self.kok)
+            return neden
+        if tam_liste:                               # tek firmalık komut otomatik çekimin zamanını etkilemez
+            self._gunluk_ayar_yaz(gunluk_cekim_deneme=datetime.now().isoformat(timespec="seconds"))
+        if not otomatik:
+            self._alt_goster("gunluk")
+        self._toplu_calistir("gunluk", plan, atlanan, baslik="Günlük fatura çekme" + (" (otomatik)" if otomatik else ""), komut=komut,
+                             sessiz=otomatik, tam_liste=tam_liste)
+        return None
+
+    def _gunluk_ayar_yaz(self, **degisiklik):
+        try:
+            self.ayarlar = ayar.ayar_yaz(**degisiklik)
+        except OSError as e:
+            self._yaz(f"UYARI: günlük çekim ayarı yazılamadı: {e}")
+
+    def _gunluk_bitti(self, tp, kalan, eksik):
+        """Günlük çekim koşusu bitti: bugünün tamamlandığını (liste sonuna gelindi ya da kullanıcı durdurdu) ve özetini kaydeder.
+        Oturum düştüğü için yarıda kaldıysa deneme anı silinir: giriş yapılınca hemen yeniden başlar."""
+        s = int(time.time() - tp["baslangic"])
+        ozet = (f"{datetime.now():%d.%m.%Y %H:%M} — {len(tp['sonuclar'])} firma, {s // 60} dk"
+                + (f", {eksik} firmada sorun/eksik" if eksik else ", sorun yok")
+                + (f" — YARIDA KALDI ({tp['durdu'] or 'durduruldu'})" if (kalan or tp["durdu"]) else ""))
+        d = {"gunluk_cekim_ozet": ozet}
+        if tp.get("tam_liste"):
+            if (not kalan and not tp["durdu"]) or tp["iptal"]:
+                d["gunluk_cekim_son"] = tp["gun"]       # koşunun BAŞLADIĞI gün (gece yarısını aşan koşu ertesi günü kapatmasın)
+            elif tp["durdu"]:
+                d["gunluk_cekim_deneme"] = None
+        self._gunluk_ayar_yaz(**d)
+        try:
+            self.gunluk_etiket.configure(text=self._gunluk_etiket_metni())
+        except (AttributeError, tk.TclError):
+            pass
 
     def _sik_duzenle(self):
         if self.toplu:
@@ -3838,11 +3981,14 @@ class Uygulama:
             self._firma_sec(onceki_secili)
         return plan, atlanan
 
-    def _toplu_calistir(self, tur, plan, atlanan, ay=None, yil=None, ayarlar_=None, baslik=None, komut=False, onsoz=""):
-        baslik = baslik or {"sorgu": "Toplu sorgu", "beyan": "Toplu beyanname indirme"}[tur]
+    def _toplu_calistir(self, tur, plan, atlanan, ay=None, yil=None, ayarlar_=None, baslik=None, komut=False, onsoz="", sessiz=False,
+                        tam_liste=False):
+        """tur: 'sorgu' | 'beyan' | 'gunluk' (günlük artımlı fatura çekme). sessiz: sonda pencere açılmaz (otomatik günlük çekim)."""
+        baslik = baslik or {"sorgu": "Toplu sorgu", "beyan": "Toplu beyanname indirme", "gunluk": "Günlük fatura çekme"}[tur]
         self.toplu = {"tur": tur, "plan": plan, "i": 0, "ay": ay, "yil": yil, "ayar": ayarlar_ or {}, "sonuclar": [], "atlanan": list(atlanan),
                       "gorev_sira": None, "gorev_bitti": False, "bitis": None, "iptal": False, "durdu": "", "baslangic": time.time(),
-                      "baslik": baslik, "komut": bool(komut), "onsoz": onsoz}
+                      "baslik": baslik, "komut": bool(komut), "onsoz": onsoz, "sessiz": bool(sessiz), "tam_liste": bool(tam_liste),
+                      "gun": date.today().isoformat()}
         self._yaz(f"===== {baslik} başladı: {len(plan)} firma" + (f" · {cikti.AYLAR[ay - 1]} {yil}" if ay else "") + " =====")
         self._sik_ciz()
         self._toplu_sonraki()
@@ -3873,6 +4019,16 @@ class Uygulama:
             tp["sonuclar"].append((p["ad"], "atlandı: firma kaydı ya da klasörü bulunamadı", None))
             tp["i"] += 1
             self._toplu_sonraki()
+            return
+        if tp["tur"] == "gunluk":                   # ekrandaki firma seçimi / sekme değişmez (kullanıcı başka firmada çalışıyor olabilir)
+            self._yaz(f"----- {tp['baslik']} {tp['i'] + 1}/{len(tp['plan'])}: {p['ad']} -----")
+            firma = {"ad": t["ad"], "klasor": t["klasor"], "emukellef_id": t["id"], "vkn": t.get("vkn", ""), "unvan": t.get("unvan", ""),
+                     "luca_sirket_id": t.get("luca") or "", "luca_hesap": luca_hesabi(t)}
+            self.isci.gonder("gunluk_cek", firma=firma)
+            self.beyan_kosu = True                  # ortak tek-görev kilidi (Durdur açık)
+            self.beyan_sira = getattr(self.isci, "sira", None)
+            tp["gorev_sira"] = self.beyan_sira
+            self._dugme_guncelle()
             return
         self._firma_sec(t["id"])                    # sonuçlar ekranda bu firmanın kutularında görünsün
         self._alt_goster("gunluk")
@@ -3912,6 +4068,8 @@ class Uygulama:
                 durum = "verilmiş beyanname yok"
             else:
                 durum = "HATA: " + str(b.get("mesaj") or "bilinmeyen hata")[:150]
+        elif tp["tur"] == "gunluk":
+            durum = str(b.get("ozet") or ("tamam" if b.get("durum") == "tamam" else "HATA"))
         else:
             s = b.get("sayim") or {}
             durum = f"{s.get('veri', 0)} veri, {s.get('kayit_yok', 0)} kayıt yok"
@@ -3934,12 +4092,14 @@ class Uygulama:
         self._sik_ciz()
         self._dugme_guncelle()
         self._pano_yenile()
-        if tp["tur"] == "beyan":
-            self._onceki_yenile(gecikme=300)        # inen beyannameler dönem notuna yansısın
+        if tp["tur"] in ("beyan", "gunluk"):
+            self._onceki_yenile(gecikme=300)        # inen beyannameler / faturalar dönem notuna yansısın
 
         def sorunlu_mu(b):
             if b is None:
                 return True
+            if tp["tur"] == "gunluk":
+                return b.get("durum") != "tamam"
             return b.get("durum") == "hata" if tp["tur"] == "beyan" else bool(b.get("eksik") or b.get("acil"))
         kalan = tp["plan"][tp["i"]:]
         neden = (tp["durdu"] or ("durduruldu" if tp["iptal"] else "çalıştırılmadı")) if kalan else ""
@@ -3958,10 +4118,14 @@ class Uygulama:
         self._yaz(f"===== {baslik_} =====")
         for x in satirlar:
             self._yaz(x.strip())
+        if tp["tur"] == "gunluk":
+            self._gunluk_bitti(tp, kalan, eksik)
         if tp["komut"]:
             self._komut_kapat("bitti", toplu={"baslik": tp["baslik"], "firmalar": [{"ad": a, "durum": d} for a, d, _ in tp["sonuclar"]],
                                               "kalan": [p_["ad"] for p_ in kalan], "atlanan": [f"{a} ({n})" for a, n in tp["atlanan"]]},
                               bitis={"durdu": neden or None, "eksik": eksik})
+            return
+        if tp.get("sessiz"):                        # otomatik günlük çekim: pencere açılmaz (sonuç günlükte ve etikette)
             return
         metin = ((tp["onsoz"].strip() + "\n\n") if tp["onsoz"] else "") + "\n".join(satirlar)
         metin += "\n\nAyrıntı günlükte" + (" ve her firmanın kendi Kontrol Özeti'nde." if tp["tur"] == "sorgu" else ".")
@@ -4043,6 +4207,23 @@ class Uygulama:
                       + (" + aktarılanları indir" if indir else ""))
             self._aktar_gonder({"tarih_bas": f"{bas:%d.%m.%Y}", "tarih_bit": f"{bit:%d.%m.%Y}", "sgk": istek.get("sgk", True) is not False,
                                 "yalniz_listele": not yukle}, indir=indir, komut=True)
+        elif tur == "fatura_cek":                   # Claude: günlük artımlı fatura çekme (komut.py fatura-cek)
+            f = istek.get("firmalar")
+            if f in (None, "sik"):
+                idler, kaynak = None, "sık kullanılan firmalar"
+            elif isinstance(f, list) and f and all(isinstance(i, int) and not isinstance(i, bool) for i in f):
+                idler, kaynak = list(dict.fromkeys(f)), f"{len(set(f))} firma"
+            else:
+                return reddet("firma listesi geçersiz")
+            if self.emk is not True:
+                return reddet("E-Mükellef girişi yok; girişi kullanıcı programda yapmalı")
+            self.komut = {"id": kid, "durum": "calisiyor", "tur": "fatura_cek", "firma": kaynak, "donem": "son çekilen günden bugüne",
+                          "baslangic": simdi}
+            self._yaz(f"Komut alındı (komut.py): günlük artımlı fatura çekme — {kaynak}")
+            neden = self._gunluk_cekim_baslat(komut=True, idler=idler)
+            if neden:
+                self.komut = None
+                return reddet(neden)
         elif tur == "giris_cikis":                  # Claude: SGK işe giriş / çıkış bildirgeleri, tüm mükellefler (komut.py giris-cikis)
             ay, yil = istek.get("ay"), istek.get("yil")
             if not (isinstance(ay, int) and isinstance(yil, int) and 1 <= ay <= 12 and 2020 <= yil <= 2100):
@@ -4765,6 +4946,12 @@ class Uygulama:
                 self.toplu["bitis"] = veri          # toplu indirmede firma başına pencere açılmaz; özet sonda
             else:
                 self.kok.after(60, lambda v=veri: self._beyanname_sonucu(v))
+        elif tur == "gunluk_cek_bitti":             # günlük artımlı fatura çekmede bir firmanın sonucu (özet sonda)
+            tp = self.toplu
+            if tp and tp["tur"] == "gunluk" and tp.get("gorev_sira") is not None and not tp.get("gorev_bitti"):
+                tp["bitis"] = veri
+                if veri.get("durdu") and veri["durdu"] != "İptal edildi":
+                    tp["durdu"] = veri["durdu"]     # E-Mükellef oturumu kapalı: kalan firmalar denenmez
         elif tur == "giris_cikis_bitti":
             self._beyan_bitti()
             if self.komut and self.komut.get("durum") == "calisiyor" and self.komut.get("tur") == "giris_cikis":

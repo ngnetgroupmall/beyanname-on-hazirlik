@@ -1073,7 +1073,9 @@ def beyanname_tahakkuk(ctx, mid, ay, yil, iptal=lambda: False, vergiler=None, od
     vergiler = vergiler or BEYAN_VERGI
     odeme_aylari = odeme_aylari or [(ay, yil)]
     kapsam = "Ödeme ayı " + ", ".join(f"{AYLAR[a - 1]} {y}" for a, y in odeme_aylari) + " (ödeme tarihine göre)"
-    sayfa = "vergi_evrak_bilgisayar_indir"
+    # 24.12.2026: E-Mükellef sayfayı vergi_evrak_bilgisayar_indir -> vergi_sgk_evrak_bilgisayar_indir adresine taşıdı (eskisi HTTP 404)
+    # ve listeye "Şube" sütununu ekledi: [0 seç, 1 mükellef, 2 tür, 3 dönem, 4 şube, 5 tutar, 6 son ödeme, 7 tahakkuk/sicil no].
+    sayfa = "vergi_sgk_evrak_bilgisayar_indir"
     yol = sayfa + "/datatable"
     belgeler = []
     try:
@@ -1105,9 +1107,10 @@ def beyanname_tahakkuk(ctx, mid, ay, yil, iptal=lambda: False, vergiler=None, od
             if yalniz_donem is not None and dm and (d_ay, d_yil) != tuple(yalniz_donem):
                 continue                            # aynı ödeme ayındaki başka dönemin belgesi: istenmedi
             m = re.search(r'href="([^"]*goruntule[^"]*)"', h[2]) or re.search(r'href="([^"]*goruntule[^"]*)"', " ".join(h))
-            tutar = _tr_sayi(_html_metin(h[4]))
+            i_tutar = 5 if len(h) >= 8 else 4       # yeni düzende (8 hücre) tutardan önce Şube sütunu var
+            tutar, odeme_tarihi = _tr_sayi(_html_metin(h[i_tutar])), _html_metin(h[i_tutar + 1])
             if not (tur and belge and dm and m):
-                satirlar.append([tur_metin, donem, tutar, _html_metin(h[5]), "TANINMADI — indirilmedi"])
+                satirlar.append([tur_metin, donem, tutar, odeme_tarihi, "TANINMADI — indirilmedi"])
                 continue
             adres = unescape(m.group(1))
             adres = adres if adres.startswith("http") else ADRES + adres
@@ -1122,7 +1125,7 @@ def beyanname_tahakkuk(ctx, mid, ay, yil, iptal=lambda: False, vergiler=None, od
                 durum = "indirildi"
             else:
                 durum = f"PDF gelmedi (HTTP {p.status})"
-            satirlar.append([tur_metin, donem, tutar, _html_metin(h[5]), durum])
+            satirlar.append([tur_metin, donem, tutar, odeme_tarihi, durum])
         if not satirlar:
             return _sonuc(sorgu, kapsam, "kayit_yok", f"Bu ödeme ayında {tur_adi} belgesi yok.", kolonlar), []
         notlar = [f"{len(belgeler)} belge indirildi."]
@@ -1451,9 +1454,13 @@ def _efatura_aktarim_dogrula(aktarilan, liste, notlar):
     return sorun
 
 
-def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, bugun=None, isle=None, bilgi=None):
+def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, bugun=None, isle=None, bilgi=None,
+            aralik=None):
     """E-arşiv faturaları (gelen/giden): (isteğe bağlı) GİB toplu sorgu -> liste -> her fatura için isle(fa, indir).
-    bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı."""
+    bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı.
+    aralik=(bas, bit) (günlük artımlı çekim, 25.12.2026): GİB yalnız bu günler için sorgulanır (ayın 1'i – sonraki ay sonu ve
+    GİB'in güncellik sınırıyla kırpılır); liste ve indirme yine ayın tamamı içindir. bilgi["gib_bitis"] = aralığın başından
+    itibaren KESİNTİSİZ sorgulanan son gün (date) ya da None (çağıran, durumunu yalnız buraya kadar ilerletir)."""
     sorgu = f"{YON_ADI[yon]} E-Arşiv Faturalar"
     kapsam = f"Düzenleme ayı {AYLAR[ay - 1]} {yil}"
     sayfa = f"e-arsiv/sorgula/{yon}"
@@ -1467,6 +1474,9 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
             s_ay, s_yil = _sonraki_ay(ay, yil)
             ay_sonu_2 = _ay_sonu(s_ay, s_yil)
             bit = min(ay_sonu_2, (bugun - timedelta(days=3)) if bugun else _gib_earsiv_son_gun())
+            if aralik:
+                bas, bit = max(bas, aralik[0]), min(bit, aralik[1])
+            tam_gunler = set()         # belgeleri eksiksiz işlenen günler (liste alındı, aktarımda ağ hatası / iptal olmadı)
             if bit < bas:
                 notlar.append("GİB sorgusu yapılmadı (tarih aralığı henüz oluşmadı).")
             else:
@@ -1516,14 +1526,22 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                             m = _mesaj(d)
                             if re.search(r"'Date' must be less than", m, re.I) and (ref_gun - g).days <= 5 and g not in tekrar_gun:
                                 erken = g                   # GİB son günleri henüz sorgulatmıyor (güncellik sınırı): hata değil
-                                break                       # (eski bir gün reddedilirse bu kural işlemez, HATA sayılır)
+                                # (eski bir gün reddedilirse bu kural işlemez, HATA sayılır). Sonraki günler de reddedilir:
+                                # sorulmaz; ağ hatası yüzünden sona bırakılmış ÖNCEKİ günler yine denenir (25.12.2026: eskiden
+                                # döngü burada kesildiğinden o günler sessizce atlanıyordu).
+                                kuyruk = [x for x in kuyruk if x in tekrar_gun and x < g]
+                                continue
                             if not _kayit_yok_mesaji(m):
                                 hatalar.append(f"{g:%d.%m}: {m[:60]}")
                                 diger_sorun = True
+                            else:
+                                tam_gunler.add(g)
                             continue
+                        gun_tam = True
                         for b in (d.get("data") or {}).get("result") or []:
                             if iptal():
                                 gib_sorun = diger_sorun = True      # gün yarıda kaldı: liste eksik (son günde de 'tamam' sayılmasın)
+                                gun_tam = False
                                 break
                             bulunan += 1
                             no, vkn = str(b.get("documentNumber") or ""), str(b.get("sellerTaxNumber") or "")
@@ -1537,6 +1555,7 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                             except Exception as e:          # tek belgenin ağ hatası: kalan belgeler ve günler sürer
                                 hatalar.append(f"{no}: {type(e).__name__}")
                                 diger_sorun = True
+                                gun_tam = False
                                 continue
                             if k.get("success"):
                                 yeni += 1
@@ -1545,6 +1564,8 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                             else:
                                 hatalar.append(f"{no}: {_mesaj(k)[:60]}")
                                 belge_hatalari.append((vkn, no, _mesaj(k)[:200]))
+                        if gun_tam:
+                            tam_gunler.add(g)
                         if i % 10 == 0:
                             gunluk(f"  {sorgu}: {i}/{len(gunler)} gün sorgulandı, {bulunan} fatura görüldü.")
                     if erken is not None:
@@ -1553,8 +1574,13 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                         notlar.append(f"GİB hiçbir günü sorgulatmadı ({bas:%d.%m.%Y} ve sonrası henüz sorgulanamıyor); E-Mükellef'teki mevcut liste kullanıldı.")
                     else:
                         notlar.append(f"GİB toplu sorgu {bas:%d.%m.%Y}-{bit:%d.%m.%Y}: {bulunan} fatura görüldü, {yeni} yeni fatura E-Mükellef'e alındı.")
-                    if bit < ay_sonu_2:
+                    if bit < ay_sonu_2 and not aralik:
                         notlar.append(f"{bit + timedelta(days=1):%d.%m.%Y} sonrası (son 3 gün) GİB'den sorgulanmadı; geç düşen fatura için birkaç gün sonra tekrar çalıştırın.")
+                    if bilgi is not None:
+                        g = bas
+                        while g <= bit and g in tam_gunler:
+                            bilgi["gib_bitis"] = g
+                            g += timedelta(days=1)
                     if hatalar:
                         gib_sorun = True
                         notlar.append(f"{len(hatalar)} gün/belgede GİB hatası: " + "; ".join(hatalar[:5]))
@@ -1570,6 +1596,8 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
                 yok = [a for a in yok if _vkn_no_anahtari(*a) not in var]
             if yok:
                 gib_sorun = diger_sorun = True
+                if bilgi is not None:
+                    bilgi.pop("gib_bitis", None)      # aktarım doğrulanamadı: günlük çekim bu günleri yeniden sorgular
                 notlar.append(f"UYARI: GİB'de görülüp E-Mükellef'e alındığı bildirilen {len(yok)} fatura son listede YOK ("
                               + ", ".join(no for _, no in yok[:5]) + (f" … +{len(yok) - 5}" if len(yok) > 5 else "")
                               + "); liste eksik, sorgu tekrarlanmalı.")
@@ -1594,12 +1622,17 @@ def e_arsiv(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, 
     except OturumYok:
         raise
     except Exception as e:
+        if bilgi is not None:
+            bilgi.pop("gib_bitis", None)          # doğrulama / liste yarıda kaldı: günlük çekim bu günleri yeniden sorgular
         return _sonuc(sorgu, kapsam, "hata", " ".join(notlar + [str(e)]))
 
 
-def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, isle=None, bilgi=None, bugun=None):
+def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False, gunluk=print, isle=None, bilgi=None, bugun=None,
+             aralik=None):
     """E-faturalar (gelen/giden): (isteğe bağlı) GİB sorgusu + E-Mükellef'e aktarım -> liste -> her fatura için isle(fa, indir).
-    bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı."""
+    bilgi (sözlük) verilirse: GİB sorgu izni yoksa bilgi["gib_yetki_yok"] = GİB'in mesajı.
+    aralik=(bas, bit) (günlük artımlı çekim, 25.12.2026): GİB yalnız bu tarih aralığı için sorgulanır (ay ve dünle kırpılır); liste
+    ve indirme yine ayın tamamı içindir. bilgi["gib_bitis"] = sorgu + aktarım sorunsuzsa aralığın son günü (date), değilse yok."""
     sorgu = f"{YON_ADI[yon]} E-Faturalar"
     kapsam = f"Fatura tarihi {AYLAR[ay - 1]} {yil}"
     sayfa = f"e-fatura/sorgula/{yon}"
@@ -1608,16 +1641,20 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
     try:
         # GİB bitiş tarihinin bugünden ÖNCE olmasını ister; ay sonu gönderilince içinde bulunulan ayın sorgusu tümden reddediliyordu
         bas, bit = date(yil, ay, 1), min(_ay_sonu(ay, yil), (bugun or date.today()) - timedelta(days=1))
+        if aralik:
+            bas, bit = max(bas, aralik[0]), min(bit, aralik[1])
+        sorgulandi = False                          # GİB sorgusu yanıt verdi (liste ya da "bulunmadı")
         if guncelle and bit < bas:                  # hiç sorgulanamadı: sonuç "tamam" sayılmasın
             gib_sorun = True
             notlar.append("GİB sorgusu yapılmadı (tarih aralığı henüz oluşmadı).")
         elif guncelle and not iptal():
-            if bit < _ay_sonu(ay, yil):
+            if bit < _ay_sonu(ay, yil) and not aralik:
                 notlar.append(f"GİB yalnız {bas:%d.%m.%Y}-{bit:%d.%m.%Y} için sorgulandı (bugün ve sonrası sorgulanamıyor); ay bitince tekrar çalıştırın.")
             form = {"id": str(mid), "tarih_baslangic": bas.strftime("%d.%m.%Y"), "tarih_bitis": bit.strftime("%d.%m.%Y")}
             j = _json_tekrarli(ctx, sayfa, f"e-fatura/sorgula/sorgula/{yon}", form)
             data = j.get("data")
             if j.get("success") and isinstance(data, list):
+                sorgulandi = True
                 aktar = [x for x in data if isinstance(x, dict) and x.get("id")]   # id dolu = E-Mükellef'te henüz yok
                 yeni, hata, okunamadi = 0, 0, 0
                 for x in aktar:
@@ -1646,6 +1683,7 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
                     gib_sorun = True
                     notlar.append(f"{hata} fatura E-Mükellef'e aktarılamadı.")
             elif isinstance(data, dict) and data.get("notfound"):
+                sorgulandi = True
                 notlar.append("GİB'de bu dönem için fatura bulunmadı.")
             else:
                 gib_sorun = True
@@ -1655,6 +1693,8 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
         liste = _efatura_liste(ctx, mid, ay, yil, yon)
         if _efatura_aktarim_dogrula(aktarilan, liste, notlar):
             gib_sorun = True               # aktarılan belge listede yok: sonuç hata (otomatik tekrar gecikmeyi karşılar)
+        if bilgi is not None and sorgulandi and not gib_sorun:
+            bilgi["gib_bitis"] = bit
         if liste:
             gunluk(f"  {sorgu}: {len(liste)} fatura indiriliyor/kaydediliyor…")
 
@@ -1670,6 +1710,8 @@ def e_fatura(ctx, mid, ay, yil, yon="gelen", guncelle=True, iptal=lambda: False,
     except OturumYok:
         raise
     except Exception as e:
+        if bilgi is not None:
+            bilgi.pop("gib_bitis", None)
         return _sonuc(sorgu, kapsam, "hata", " ".join(notlar + [str(e)]))
 
 
